@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="dark" data-preset="minimal" data-luce="attivi" data-layout="standard">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Registro voti scolastico multipiattaforma per Windows e Android con uso offline e sincronizzazione automatica gratuita.">
+<meta name="theme-color" content="#0b0f14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Registro Voti">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/jpeg" href="./icons/gengar-icon.jpg">
+<link rel="apple-touch-icon" sizes="180x180" href="./icons/gengar-icon.jpg">
+<title>Registro voti</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Rubik:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./src/styles.css">
+</head>
+<body>
+<header class="top">
+  <h1 id="tit">Registro voti</h1>
+  <nav id="nav" aria-label="Sezioni"></nav>
+  <button id="statusBtn" class="status-pill nv" data-a="status" aria-live="polite" title="Stato salvataggio e sincronizzazione">
+    <i class="sdot" aria-hidden="true"></i>
+    <span class="stext">Avvio...</span>
+  </button>
+  <button class="ib" data-a="tema" aria-label="Cambia tema" title="Cambia tema"></button>
+  <button class="ib" data-a="imp" aria-label="Impostazioni, sincronizzazione e backup" title="Impostazioni"></button>
+</header>
+<main id="main"></main>
+<button id="fab" data-a="plus" aria-label="Aggiungi materia, voto o evento" title="Aggiungi"></button>
+<div id="sheet" role="dialog" aria-modal="true" aria-label="Pannello"><div id="panel" class="gl"></div></div>
+<div id="rv" role="dialog" aria-label="Anteprima del report"><div class="rvbar"><button class="btn" data-a="chr">Chiudi</button><button class="btn pri" data-a="pdf">Salva come PDF</button></div><div class="paper"></div></div>
+<div id="wr" role="dialog" aria-label="School Wrapped"><div class="wtop"><div class="wprog" id="wprog" aria-hidden="true"></div><button class="ib" data-a="wopt" aria-label="Opzioni di School Wrapped" title="Opzioni"></button><button class="ib" data-a="wchiudi" aria-label="Chiudi School Wrapped" title="Chiudi"></button></div><div class="wsl" id="wsl" aria-live="polite"></div><div class="wnav"><button class="btn" data-a="wprev" aria-label="Slide precedente">←</button><button class="btn" data-a="wexp">Esporta immagine</button><button class="btn" data-a="wnext" aria-label="Slide successiva">→</button></div></div>
+<input type="file" id="file" accept="application/json,.json" hidden>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="./config.js"></script>
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>

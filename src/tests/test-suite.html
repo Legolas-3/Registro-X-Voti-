@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Test Suite — Registro Voti</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; background: #0b0f14; color: #eaedf2; max-width: 900px; margin: 0 auto; padding: 24px; }
+  h1 { margin-top: 0; }
+  .summary { padding: 14px 18px; border-radius: 12px; font-weight: 700; margin-bottom: 18px; }
+  .summary.pass { background: rgba(143,199,160,.16); border: 1px solid #8fc7a0; color: #8fc7a0; }
+  .summary.fail { background: rgba(238,140,127,.16); border: 1px solid #ee8c7f; color: #ee8c7f; }
+  .row { display: flex; gap: 10px; padding: 6px 10px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 14px; }
+  .badge { font-weight: 700; min-width: 52px; }
+  .ok { color: #8fc7a0; }
+  .ko { color: #ee8c7f; }
+  pre { background: #141b26; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; color: #ee8c7f; }
+</style>
+</head>
+<body>
+<h1>Test Suite Automatica — Registro Voti</h1>
+<div id="summary" class="summary">Esecuzione test in corso...</div>
+<div id="results"></div>
+<script type="module">
+import {
+  RMIN, WRAP_DEF, arr2, calcolaWrapped, cmpData, configurazioniSbloccate,
+  contrastiPreset, contrasto, dataTreMesiPrima, etichettaVoto, impacchetta,
+  impattoVoti, interpolaBolla, limitaCursore, mediaGenerale, mediaGiorno,
+  mediaPonderata, mediaRaw, medieMateria, mesiScolastici, normalizzaImpostazioni,
+  obiettivoInverso, parseVoto, periodoDaData, periodoEffettivo, preparaExport,
+  raggioBolla, ricostruisciAData, scollegaVoto, serieMensili, simula, stato,
+  statoEvento, statoVuoto, testiWrapped, toRgba, trend, validaDati, vistaAttiva,
+  widgetVisibili, widgetsCompleti, annoScolasticoDi
+} from '../calc.js';
+import {
+  dedupeActiveSubjectNames, markDeleted, mergeCollection, mergeImportedData,
+  mergeSettings, restoreDeleted, semanticEqual
+} from '../merge.js';
+import { parseFirebaseConfigInput, validateFirebaseConfig } from '../config.js';
+
+const results = [];
+let passed = 0, failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    results.push({ name, ok: true });
+  } catch (err) {
+    failed++;
+    results.push({ name, ok: false, error: err && err.message ? err.message : String(err) });
+  }
+}
+const assert = (cond, msg) => { if (!cond) throw new Error(msg || 'Asserzione fallita'); };
+const near = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
+
+// 1. parseVoto (original + decimal fix)
+test('parseVoto notazioni scolastiche e decimali', () => {
+  const casi = { '7': 7, '7+': 7.25, '7-': 6.75, '6+': 6.25, '7.5': 7.5, '7½': 7.5, '10-': 9.75, '0+': 0.25, '6,75': 6.75, '8.25': 8.25, '9.3': 9.3, '7½+': 7.75 };
+  for (const k in casi) {
+    const r = parseVoto(k);
+    assert(!r.errore && near(r.valore, casi[k]), `${k} -> ${JSON.stringify(r)}`);
+  }
+  for (const k of ['10+', '0-', '11', '10.5', 'abc', '', '-1', '7..5']) {
+    assert(!!parseVoto(k).errore, `atteso errore per "${k}"`);
+  }
+});
+
+// 2. Periodi e medie
+test('periodoDaData e periodoEffettivo', () => {
+  const ip = '01-01';
+  assert(periodoDaData('2026-10-15', ip) === 'Trimestre');
+  assert(periodoDaData('2026-12-31', ip) === 'Trimestre');
+  assert(periodoDaData('2026-01-01', ip) === 'Pentamestre');
+  assert(periodoDaData('2026-02-20', ip) === 'Pentamestre');
+  assert(periodoEffettivo({ periodoManuale: true, periodo: 'Pentamestre', data: '2026-10-15' }, ip) === 'Pentamestre');
+});
+
+test('mediaPonderata, medieMateria, mediaGenerale', () => {
+  assert(mediaPonderata([{ valore: 7, peso: 1 }, { valore: 6, peso: 2 }]) === 6.33);
+  const p = (valore, periodo) => ({ valore, peso: 1, periodo });
+  const mm = medieMateria([p(7, 'Trimestre'), p(7, 'Trimestre'), p(5, 'Pentamestre'), p(5, 'Pentamestre')]);
+  assert(near(mm.anno, 6) && near(mm.tri, 7) && near(mm.pen, 5));
+  assert(medieMateria([p(7, 'Trimestre')]).pen === null);
+  const A = [p(7, 'Trimestre')], B = [p(5, 'Trimestre'), p(6, 'Pentamestre')], mc = 'media-materie';
+  assert(near(mediaGenerale([[p(7, 'Trimestre'), p(7, 'Trimestre')], [p(5.5, 'Trimestre')]], 'anno', mc), 6.25));
+  assert(near(mediaGenerale([A, B, []], 'tri', mc), 6));
+  assert(near(mediaGenerale([A, B], 'pen', mc), 6));
+  assert(near(mediaGenerale([A, B], 'anno', mc), (7 + 5.5) / 2));
+  assert(near(mediaGenerale([A, B], 'anno', 'tutti-voti'), (7 + 5 + 6) / 3));
+});
+
+test('cmpData deterministico e trend', () => {
+  const a = { id: 'a', data: '2026-10-10', updatedAt: 100, valore: 5, peso: 1 };
+  const b = { id: 'b', data: '2026-10-10', updatedAt: 200, valore: 9, peso: 1 };
+  assert(cmpData(a, b) < 0 && cmpData(b, a) > 0);
+  const seq = [
+    { id: '1', data: '2026-09-10', valore: 5, peso: 1 },
+    { id: '2', data: '2026-09-20', valore: 6, peso: 1 },
+    { id: '3', data: '2026-10-01', valore: 7, peso: 1 },
+    { id: '4', data: '2026-10-15', valore: 8, peso: 1 }
+  ];
+  assert(trend(seq) === '↑');
+  assert(trend(seq.slice(0, 3)) === '—');
+});
+
+test('obiettivoInverso e simulatore non distruttivo', () => {
+  const o = (T, n = 1, w = 1) => obiettivoInverso(13, 2, n, w, T);
+  assert(o(7).x === 8 && o(7).esito === 'ok');
+  assert(o(9.5).esito === 'impossibile' && near(o(9.5).x, 15.5));
+  assert(o(4).esito === 'raggiunto' && near(o(4).x, -1));
+
+  const base = {
+    impostazioni: { criterioGenerale: 'media-materie' },
+    materie: [{ id: 'a', obiettivo: 9.5 }],
+    voti: [{ materiaId: 'a', valore: 7, peso: 1, periodo: 'Trimestre' }, { materiaId: 'a', valore: 6, peso: 1, periodo: 'Trimestre' }]
+  };
+  const js0 = JSON.stringify(base);
+  const s5 = simula(base, Array.from({ length: 5 }, () => ({ materiaId: 'a', valore: 10, peso: 1 })));
+  assert(arr2(s5.votoFinale) === 9 && s5.obiettivi.a.mancano === 0.5 && !s5.obiettivi.a.raggiunto);
+  assert(JSON.stringify(base) === js0, 'simula ha mutato i dati originali!');
+  assert(limitaCursore(10.25) === 10 && limitaCursore(1.5) === 2);
+  assert(etichettaVoto(7.25) === '7+' && etichettaVoto(6.75) === '7-' && etichettaVoto(7.5) === '7½' && etichettaVoto(7) === null);
+});
+
+test('Calendario e Macchina del tempo', () => {
+  const gg = [{ valore: 8, peso: 1, data: '2026-10-05' }, { valore: 6, peso: 1, data: '2026-10-05' }];
+  assert(near(mediaGiorno(gg, '2026-10-05'), 7) && stato(mediaGiorno(gg, '2026-10-05')) === 'ok');
+  assert(statoEvento({ tipo: 'verifica', data: '2026-12-01', votoId: null }, [], '2026-10-24') === 'programmata');
+  assert(statoEvento({ tipo: 'verifica', data: '2026-10-01', votoId: null }, [], '2026-10-24') === 'da valutare');
+  const ev1 = [{ id: 'e', tipo: 'verifica', data: '2026-10-01', votoId: 'v1' }];
+  assert(statoEvento(ev1[0], [{ id: 'v1' }], '2026-10-24') === 'con voto');
+  assert(statoEvento(ev1[0], [{ id: 'v1', deletedAt: 123 }], '2026-10-24') === 'da valutare', 'voto cestinato non deve risultare collegato');
+  const ev2 = scollegaVoto(ev1, 'v1');
+  assert(ev2[0].votoId === null && ev1[0].votoId === 'v1');
+  assert(mesiScolastici(2026)[0].chiave === '2026-09' && mesiScolastici(2026)[11].chiave === '2027-08');
+  assert(annoScolasticoDi('2027-02-03') === 2026);
+
+  const mt = {
+    impostazioni: { criterioGenerale: 'media-materie' },
+    materie: [{ id: 'A', obiettivo: null }],
+    eventi: [],
+    voti: [
+      { id: '1', materiaId: 'A', valore: 6, peso: 1, data: '2026-10-01' },
+      { id: '2', materiaId: 'A', valore: 8, peso: 1, data: '2026-12-01' },
+      { id: '3', materiaId: 'A', valore: 4, peso: 1, data: '2027-02-01' }
+    ]
+  };
+  assert(near(mediaRaw(ricostruisciAData(mt, '2026-11-15').voti), 6));
+  const im = impattoVoti(mt, 'A', '2026-11-15', '2027-02-15');
+  assert(im.length === 2 && near(im.find(x => x.voto.id === '2').impatto, 1) && near(im.find(x => x.voto.id === '3').impatto, -1));
+  assert(dataTreMesiPrima('2026-05-31') === '2026-02-28' && dataTreMesiPrima('2024-05-31') === '2024-02-29');
+});
+
+test('Contrasto WCAG, DNA, Wrapped e Dashboard', () => {
+  assert(near(contrasto('#ffffff', '#000000'), 21) && near(contrasto('#3a7bd5', '#3a7bd5'), 1));
+  assert(contrastiPreset().length === 0, 'contrasti insufficienti: ' + contrastiPreset().join(', '));
+  assert(near((raggioBolla(9, 100) / raggioBolla(4, 100)) ** 2, 2.25) && raggioBolla(null, 100) === RMIN);
+  const bb = impacchetta(Array.from({ length: 14 }, (_, k) => ({ id: 'b' + k, r: 20 + (k * 7) % 31 })), 4);
+  assert(bb.every((p, i) => bb.every((q, j) => i === j || Math.hypot(p.x - q.x, p.y - q.y) >= p.r + q.r + 4 - 0.5)));
+  assert(configurazioniSbloccate([{ id: 'a', raggiunto: true, x: 0 }, { id: 'b', raggiunto: true, x: 9 }]).length === 1);
+  assert(interpolaBolla({ x: 0, y: 0, r: 0 }, { x: 10, y: 4, r: 8 }, 0.3, true).x === 10);
+
+  const vw = (id, m, valore, data, periodo) => ({ id, materiaId: m, valore, peso: 1, data, periodo });
+  const wd = {
+    impostazioni: { criterioGenerale: 'media-materie' }, eventi: [],
+    materie: [{ id: 'A', nome: 'Matematica', obiettivo: null }, { id: 'B', nome: 'Italiano', obiettivo: null }],
+    voti: [vw('1', 'A', 5, '2026-10-10', 'Trimestre'), vw('2', 'A', 7, '2027-02-10', 'Pentamestre'), vw('3', 'B', 8, '2026-10-11', 'Trimestre'), vw('4', 'B', 7, '2027-02-11', 'Pentamestre')]
+  };
+  assert(calcolaWrapped(wd, 'Anno', 2026).miglioramento.materiaId === 'A');
+  const inc = WRAP_DEF().includi;
+  const tx = testiWrapped(wd, calcolaWrapped(wd, 'Anno', 2026), { periodo: 'Anno', nascondiNomi: true, includi: inc });
+  assert(!JSON.stringify(tx).includes('Matematica') && JSON.stringify(tx).includes('Materia 1'));
+  assert(JSON.stringify(widgetVisibili({ layout: 'essenziale' }).map(w => w.id)) === '["media-generale","materie"]');
+  const n3 = normalizzaImpostazioni({ preset: 'xyz', densita: 'ampia', layout: 'personalizzato', widgets: [{ id: 'zzz', visibile: true }, { id: 'dna', visibile: true, colonne: 2 }] });
+  assert(n3.preset === 'minimal' && !n3.widgets.some(w => w.id === 'zzz') && n3.widgets[0].id === 'dna');
+  assert(toRgba('#f2b35a', 0.5) === 'rgba(242,179,90,0.5)');
+  assert(toRgba('rgb(10, 20, 30)', 0.2) === 'rgba(10,20,30,0.2)');
+});
+
+test('validaDati (fix ID eventi duplicati e titolo vuoto)', () => {
+  const s = statoVuoto();
+  assert(validaDati(s) === null);
+  assert(validaDati({ version: 2 }).includes('version 3'));
+  s.eventi = [
+    { id: 'e1', tipo: 'verifica', titolo: 'Algebra', data: '2026-10-10', materiaId: null, votoId: null },
+    { id: 'e1', tipo: 'compito', titolo: 'Storia', data: '2026-10-11', materiaId: null, votoId: null }
+  ];
+  assert(validaDati(s) !== null, 'doveva rifiutare eventi con id duplicato');
+  s.eventi = [{ id: 'e1', tipo: 'verifica', titolo: '   ', data: '2026-10-10', materiaId: null, votoId: null }];
+  assert(validaDati(s) !== null, 'doveva rifiutare evento senza titolo');
+});
+
+test('preparaExport pulito v3 e vistaAttiva senza cestinati', () => {
+  const s = statoVuoto();
+  s.materie = [
+    { id: 'm1', nome: 'Matematica', colore: '#e8b04f', obiettivo: 7, updatedAt: 100, rev: 1, deviceId: 'pc', deletedAt: null },
+    { id: 'm2', nome: 'Arte', colore: '#7fb7a4', obiettivo: null, updatedAt: 200, rev: 2, deviceId: 'pc', deletedAt: 199 }
+  ];
+  s.voti = [
+    { id: 'v1', materiaId: 'm1', valore: 8, peso: 1, tipo: 'scritto', descrizione: 'Verifica', data: '2026-10-12', periodo: 'Trimestre', periodoManuale: false, updatedAt: 100, rev: 1, deviceId: 'pc', deletedAt: null },
+    { id: 'v2', materiaId: 'm2', valore: 9, peso: 1, tipo: 'pratica', descrizione: 'Disegno', data: '2026-10-12', periodo: 'Trimestre', periodoManuale: false, updatedAt: 200, rev: 2, deviceId: 'pc', deletedAt: 199 }
+  ];
+  const act = vistaAttiva(s);
+  assert(act.materie.length === 1 && act.voti.length === 1);
+  const exp = preparaExport(s, false);
+  assert(validaDati(exp) === null);
+  assert(exp.materie.length === 1 && exp.voti.length === 1 && exp.materie[0].updatedAt === undefined);
+});
+
+// 3. Merge multi-dispositivo e conflitti
+test('mergeCollection unisce modifiche non in conflitto (PC + Android)', () => {
+  const local = [
+    { id: 'v1', materiaId: 'm1', valore: 7, peso: 1, tipo: 'scritto', descrizione: 'A', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false, updatedAt: 1000, rev: 1, deviceId: 'win-1', deletedAt: null },
+    { id: 'v2', materiaId: 'm1', valore: 8, peso: 1, tipo: 'orale', descrizione: 'Solo PC', data: '2026-10-02', periodo: 'Trimestre', periodoManuale: false, updatedAt: 2000, rev: 1, deviceId: 'win-1', deletedAt: null }
+  ];
+  const remote = [
+    { id: 'v1', materiaId: 'm1', valore: 7, peso: 1, tipo: 'scritto', descrizione: 'A', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false, updatedAt: 1000, rev: 1, deviceId: 'win-1', deletedAt: null },
+    { id: 'v3', materiaId: 'm1', valore: 6, peso: 1, tipo: 'scritto', descrizione: 'Solo Android', data: '2026-10-03', periodo: 'Trimestre', periodoManuale: false, updatedAt: 2500, rev: 1, deviceId: 'and-1', deletedAt: null }
+  ];
+  const res = mergeCollection('voti', local, remote, { deviceId: 'win-1', now: 3000 });
+  assert(res.merged.length === 3, 'attesi 3 voti uniti');
+  assert(res.conflicts.length === 0, 'nessun conflitto atteso');
+  assert(res.toPush.some(x => x.id === 'v2'), 'v2 deve essere inviato al cloud');
+  assert(res.changedLocal === true, 'v3 ricevuto deve aggiornare locale');
+});
+
+test('mergeCollection rileva conflitto edit-vs-edit senza perdita dati', () => {
+  const local = [{ id: 'v1', materiaId: 'm1', valore: 7, peso: 1, tipo: 'scritto', descrizione: 'Edit PC', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false, updatedAt: 5000, rev: 2, deviceId: 'win-1', deletedAt: null }];
+  const remote = [{ id: 'v1', materiaId: 'm1', valore: 9, peso: 1, tipo: 'scritto', descrizione: 'Edit Android', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false, updatedAt: 5500, rev: 2, deviceId: 'and-1', deletedAt: null }];
+  const res = mergeCollection('voti', local, remote, { deviceId: 'win-1', now: 6000 });
+  assert(res.conflicts.length === 1 && res.conflicts[0].kind === 'edit-vs-edit');
+  assert(res.merged[0].valore === 9, 'vincitore provvisorio più recente');
+  assert(res.conflicts[0].local.valore === 7 && res.conflicts[0].remote.valore === 9, 'entrambe le versioni conservate');
+});
+
+test('mergeCollection rileva conflitto delete-vs-edit', () => {
+  const local = [{ id: 'v1', materiaId: 'm1', valore: 6, peso: 1, tipo: 'scritto', descrizione: 'Modificato offline', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false, updatedAt: 5000, rev: 2, deviceId: 'win-1', deletedAt: null }];
+  const remote = [markDeleted({ id: 'v1', materiaId: 'm1', valore: 6, peso: 1, tipo: 'scritto', descrizione: 'Orig', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false, updatedAt: 4000, rev: 1, deviceId: 'and-1', deletedAt: null }, 'and-1', 5100)];
+  const res = mergeCollection('voti', local, remote, { deviceId: 'win-1', now: 6000 });
+  assert(res.conflicts.length === 1 && res.conflicts[0].kind === 'delete-vs-edit');
+});
+
+test('dedupeActiveSubjectNames e restoreDeleted', () => {
+  const mats = [
+    { id: '1', nome: 'Matematica', updatedAt: 10, deletedAt: null },
+    { id: '2', nome: 'matematica', updatedAt: 20, deletedAt: null }
+  ];
+  const ded = dedupeActiveSubjectNames(mats);
+  assert(ded[0].nome === 'Matematica' && ded[1].nome === 'matematica (2)');
+  const del = markDeleted(mats[0], 'win-1', 100);
+  assert(del.deletedAt === 100);
+  const rest = restoreDeleted(del, 'win-1', 200);
+  assert(rest.deletedAt === null && rest.rev > del.rev);
+});
+
+test('mergeImportedData evita duplicati e unisce per nome materia', () => {
+  const cur = statoVuoto();
+  cur.materie = [{ id: 'm1', nome: 'Matematica', colore: '#e8b04f', obiettivo: null, updatedAt: 1, rev: 1, deviceId: 'pc', deletedAt: null }];
+  cur.voti = [{ id: 'v1', materiaId: 'm1', valore: 8, peso: 1, tipo: 'scritto', descrizione: 'Test', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false, updatedAt: 1, rev: 1, deviceId: 'pc', deletedAt: null }];
+  const inc = {
+    version: 3, impostazioni: cur.impostazioni,
+    materie: [{ id: 'm_alt', nome: 'matematica', colore: '#e8b04f', obiettivo: null }, { id: 'm_new', nome: 'Fisica', colore: '#7fb7a4', obiettivo: null }],
+    voti: [
+      { id: 'v_dup', materiaId: 'm_alt', valore: 8, peso: 1, tipo: 'scritto', descrizione: 'Test', data: '2026-10-01', periodo: 'Trimestre', periodoManuale: false },
+      { id: 'v_new', materiaId: 'm_new', valore: 7, peso: 1, tipo: 'orale', descrizione: 'Moto', data: '2026-10-05', periodo: 'Trimestre', periodoManuale: false }
+    ],
+    eventi: []
+  };
+  const { merged, summary } = mergeImportedData(cur, inc, 'pc', 100);
+  assert(summary.addedMaterie === 1 && summary.addedVoti === 1 && summary.skippedVoti === 1);
+  assert(merged.materie.length === 2 && merged.voti.length === 2);
+});
+
+test('parseFirebaseConfigInput accetta JSON e snippet JS console Firebase', () => {
+  const snippet = `const firebaseConfig = {
+    apiKey: "AIzaSyFakeKey123456",
+    authDomain: "mio-registro-abc.firebaseapp.com",
+    projectId: "mio-registro-abc",
+    appId: "1:123456:web:abcdef"
+  };`;
+  const r = parseFirebaseConfigInput(snippet);
+  assert(r.ok && r.config.projectId === 'mio-registro-abc');
+  const bad = validateFirebaseConfig({ apiKey: 'SOSTITUISCI', authDomain: 'a', projectId: 'b', appId: 'c' });
+  assert(!bad.ok);
+});
+
+test('mergeSettings sceglie timestamp più recente', () => {
+  const r = mergeSettings({ tema: 'scuro' }, { updatedAt: 100, rev: 1 }, { tema: 'chiaro' }, { updatedAt: 200, rev: 2 });
+  assert(r.changedLocal && r.impostazioni.tema === 'chiaro');
+  const r2 = mergeSettings({ tema: 'scuro' }, { updatedAt: 300, rev: 3 }, { tema: 'chiaro' }, { updatedAt: 200, rev: 2 });
+  assert(!r2.changedLocal && r2.impostazioni.tema === 'scuro');
+});
+
+const sumEl = document.getElementById('summary');
+sumEl.className = 'summary ' + (failed === 0 ? 'pass' : 'fail');
+sumEl.textContent = failed === 0
+  ? `TUTTI I ${passed} TEST SUPERATI (0 falliti)`
+  : `${passed} superati, ${failed} falliti`;
+
+document.getElementById('results').innerHTML = results.map(r =>
+  `<div class="row"><span class="badge ${r.ok ? 'ok' : 'ko'}">${r.ok ? 'PASS' : 'FAIL'}</span><span>${r.name}${r.error ? `<pre>${r.error}</pre>` : ''}</span></div>`
+).join('');
+document.title = failed === 0 ? `PASS (${passed}/${passed})` : `FAIL (${failed})`;
+</script>
+</body>
+</html>

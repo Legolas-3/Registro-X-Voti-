@@ -1,0 +1,97 @@
+rules_version = '2';
+
+// Regole di sicurezza Firestore per Registro Voti
+// Ogni utente autenticato può leggere e scrivere ESCLUSIVAMENTE i propri documenti.
+// Nessun accesso pubblico o incrociato tra account.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function validTimestamp(ts) {
+      return ts is int && ts >= 0;
+    }
+
+    function validMeta(data) {
+      return (!('updatedAt' in data) || validTimestamp(data.updatedAt))
+          && (!('rev' in data) || (data.rev is int && data.rev >= 1))
+          && (!('deletedAt' in data) || data.deletedAt == null || validTimestamp(data.deletedAt))
+          && (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 80));
+    }
+
+    // Blocco predefinito su tutto il database
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Impostazioni e metadati dell'utente
+    match /users/{userId}/meta/{docId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && docId == 'settings'
+        && request.resource.data.keys().size() <= 30
+        && validMeta(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Materie
+    match /users/{userId}/materie/{materiaId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.id == materiaId
+        && request.resource.data.nome is string
+        && request.resource.data.nome.size() >= 1
+        && request.resource.data.nome.size() <= 40
+        && request.resource.data.colore is string
+        && request.resource.data.colore.matches('^#[0-9a-fA-F]{6}$')
+        && (request.resource.data.obiettivo == null
+            || (request.resource.data.obiettivo is number
+                && request.resource.data.obiettivo >= 0
+                && request.resource.data.obiettivo <= 10))
+        && validMeta(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Voti
+    match /users/{userId}/voti/{votoId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.id == votoId
+        && request.resource.data.materiaId is string
+        && request.resource.data.valore is number
+        && request.resource.data.valore >= 0
+        && request.resource.data.valore <= 10
+        && request.resource.data.peso is number
+        && request.resource.data.peso >= 0.5
+        && request.resource.data.peso <= 5
+        && request.resource.data.tipo in ['scritto', 'orale', 'pratica', 'altro']
+        && request.resource.data.descrizione is string
+        && request.resource.data.descrizione.size() <= 80
+        && request.resource.data.data is string
+        && request.resource.data.data.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && request.resource.data.periodo in ['Trimestre', 'Pentamestre']
+        && request.resource.data.periodoManuale is bool
+        && validMeta(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Eventi calendario
+    match /users/{userId}/eventi/{eventoId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.id == eventoId
+        && request.resource.data.tipo in ['verifica', 'compito', 'obiettivo', 'altro']
+        && request.resource.data.titolo is string
+        && request.resource.data.titolo.size() >= 1
+        && request.resource.data.titolo.size() <= 60
+        && request.resource.data.data is string
+        && request.resource.data.data.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (request.resource.data.materiaId == null || request.resource.data.materiaId is string)
+        && (request.resource.data.votoId == null || request.resource.data.votoId is string)
+        && validMeta(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+  }
+}
