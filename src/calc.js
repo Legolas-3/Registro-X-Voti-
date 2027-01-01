@@ -2,7 +2,7 @@
 /* ============ COSTANTI CONDIVISE ============ */
 export const KEY = 'registroVoti.v3';
 export const PERIODI = ['Trimestre', 'Pentamestre'];
-export const TIPI = [['', 'Tutti'], ['scritto', 'Scritto'], ['orale', 'Orale'], ['pratica', 'Pratica'], ['altro', 'Altro']];
+export const TIPI = [['', 'Tutti'], ['scritto', 'Scritto'], ['orale', 'Orale'], ['pratica', 'Pratica'], ['altro', 'Altro'], ['giustifica', 'Giustifica (G)']];
 export const PALETTE = ['#e8b04f', '#7fb7a4', '#e07a6b', '#8fa8d8', '#c79bd1', '#6fc1c9', '#d99a7a', '#a3c76f', '#b0a3e0', '#d9c36a'];
 export const STATI = { ok: 'Sufficiente', wa: 'Da recuperare', ba: 'Insufficiente', nv: 'Nessun voto' };
 export const LIV = { anno: null, tri: 'Trimestre', pen: 'Pentamestre' };
@@ -40,10 +40,13 @@ export function periodoDaData(data, inizioPent) {
 
 export const periodoEffettivo = (v, ip) => v.periodoManuale ? v.periodo : periodoDaData(v.data, ip);
 
+export const isVotoValido = v => v && v.tipo !== 'giustifica';
+
 export const mediaRaw = v => {
-  if (!v.length) return null;
+  const list = v.filter(isVotoValido);
+  if (!list.length) return null;
   let a = 0, b = 0;
-  for (const x of v) { a += x.valore * x.peso; b += x.peso; }
+  for (const x of list) { a += x.valore * x.peso; b += x.peso; }
   return b === 0 ? null : a / b;
 };
 
@@ -80,19 +83,21 @@ export const cmpData = (a, b) => {
 };
 
 export function trend(v) {
-  if (v.length < 4) return '—';
-  const o = [...v].sort(cmpData);
+  const list = v.filter(isVotoValido);
+  if (list.length < 4) return '—';
+  const o = [...list].sort(cmpData);
   const d = mediaRaw(o.slice(-3)) - mediaRaw(o.slice(0, -3));
   return d > 0.25 ? '↑' : d < -0.25 ? '↓' : '→';
 }
 
 export function statistiche(v) {
-  if (!v.length) return { n: 0 };
-  const o = [...v].sort(cmpData);
+  const list = v.filter(isVotoValido);
+  if (!list.length) return { n: 0 };
+  const o = [...list].sort(cmpData);
   return {
-    n: v.length,
-    max: v.reduce((a, b) => b.valore > a.valore ? b : a),
-    min: v.reduce((a, b) => b.valore < a.valore ? b : a),
+    n: list.length,
+    max: list.reduce((a, b) => b.valore > a.valore ? b : a),
+    min: list.reduce((a, b) => b.valore < a.valore ? b : a),
     ultimo: o[o.length - 1]
   };
 }
@@ -407,7 +412,7 @@ export function serieMensili(dati, a0) {
 export function calcolaWrapped(dati, periodo, a0) {
   const ds = dati.voti.map(v => v.data).sort();
   if (a0 === undefined) a0 = ds.length ? annoScolasticoDi(ds[ds.length - 1]) : new Date().getFullYear();
-  const vp = (a, p) => dati.voti.filter(v => v.data >= `${a}-09-01` && v.data <= `${a + 1}-08-31` && (!p || v.periodo === p));
+  const vp = (a, p) => dati.voti.filter(v => v.tipo !== 'giustifica' && v.data >= `${a}-09-01` && v.data <= `${a + 1}-08-31` && (!p || v.periodo === p));
   const voti = vp(a0, periodo === 'Anno' ? null : periodo);
   const crit = dati.impostazioni.criterioGenerale;
   const gr = dati.materie.map(m => voti.filter(v => v.materiaId === m.id));
@@ -519,7 +524,55 @@ export function statoVuoto() {
     },
     materie: [],
     voti: [],
-    eventi: []
+    eventi: [],
+    assenze: []
+  };
+}
+
+// ----- Agenda: calcolo ore/minuti per assenze, ritardi, uscite, assemblee -----
+export function parseOrarioMin(s) {
+  if (typeof s !== 'string') return null;
+  const m = /^(\d{1,2})[:;.](\d{2})$/.exec(s.trim());
+  if (!m) return null;
+  const hh = +m[1], mm = +m[2];
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+export function fmtMinOre(minTotali) {
+  const m = Math.max(0, Math.round(minTotali || 0));
+  const h = Math.floor(m / 60), rest = m % 60;
+  if (!h) return `${rest}m`;
+  if (!rest) return `${h}h`;
+  return `${h}h ${String(rest).padStart(2, '0')}m`;
+}
+
+export function fmtOreDec(minTotali) {
+  const h = (Math.max(0, minTotali || 0) / 60);
+  return (Math.round(h * 100) / 100).toFixed(2).replace('.', ',');
+}
+
+export function calcolaRiepilogoAgenda(assenze = []) {
+  const active = assenze.filter(a => !a.deletedAt);
+  let nAssenze = 0, nRB = 0, nR = 0, nUscite = 0, nAssemblee = 0;
+  let minAssenze = 0, minRB = 0, minR = 0, minUscite = 0;
+  let senzaMotivazione = 0;
+  for (const a of active) {
+    const min = Math.round(a.minuti || 0);
+    if (a.tipo === 'assenza') { nAssenze++; minAssenze += min; }
+    else if (a.tipo === 'ritardo_breve') { nRB++; minRB += min; }
+    else if (a.tipo === 'ritardo') { nR++; minR += min; }
+    else if (a.tipo === 'uscita') { nUscite++; minUscite += min; }
+    else if (a.tipo === 'assemblea') { nAssemblee++; }
+    if (a.tipo !== 'assemblea' && !(a.motivazione && a.motivazione.trim())) senzaMotivazione++;
+  }
+  return {
+    nAssenze, nRB, nR, nUscite, nAssemblee,
+    nRitardiTotali: nRB + nR,
+    minAssenze, minRB, minR, minUscite,
+    minRitardiTotali: minRB + minR,
+    minTotali: minAssenze + minRB + minR + minUscite,
+    senzaMotivazione
   };
 }
 
@@ -565,7 +618,7 @@ export function validaDati(o) {
     if (!ids.has(v.materiaId)) return 'un voto riferisce una materia inesistente.';
     if (!num(v.valore, 0, 10)) return 'valore di un voto non valido.';
     if (!num(v.peso, 0.5, 5) || Math.abs((v.peso * 2) % 1) > 1e-9) return 'peso di un voto non valido.';
-    if (!['scritto', 'orale', 'pratica', 'altro'].includes(v.tipo)) return 'tipo di un voto non valido.';
+    if (!['scritto', 'orale', 'pratica', 'altro', 'giustifica'].includes(v.tipo)) return 'tipo di un voto non valido.';
     if (typeof v.descrizione !== 'string' || v.descrizione.length > 80) return 'descrizione di un voto non valida.';
     if (!dataValida(v.data)) return 'data di un voto non valida.';
     if (!PERIODI.includes(v.periodo) || typeof v.periodoManuale !== 'boolean') return 'periodo di un voto non valido.';
@@ -579,6 +632,17 @@ export function validaDati(o) {
     if (typeof e.titolo !== 'string' || !e.titolo.trim() || e.titolo.trim().length > 60) return 'titolo di un evento non valido.';
     if (!dataValida(e.data) || (e.votoId !== null && typeof e.votoId !== 'string')) return 'evento non valido.';
     const me = optMeta(e); if (me) return me;
+  }
+  if (o.assenze !== undefined) {
+    if (!Array.isArray(o.assenze)) return 'elenco assenze non valido.';
+    const aid = new Set();
+    for (const a of o.assenze) {
+      if (!a || typeof a.id !== 'string' || !a.id || aid.has(a.id)) return 'voce agenda con id non valido o duplicato.';
+      aid.add(a.id);
+      if (!['assenza', 'ritardo_breve', 'ritardo', 'uscita', 'assemblea'].includes(a.tipo)) return 'tipo voce agenda non valido.';
+      if (!dataValida(a.data)) return 'data voce agenda non valida.';
+      const me = optMeta(a); if (me) return me;
+    }
   }
   return null;
 }
@@ -596,6 +660,7 @@ export function preparaExport(S, includeSyncMeta = false) {
   const activeVoti = S.voti.filter(v => !v.deletedAt && activeMatIds.has(v.materiaId));
   const activeVotiIds = new Set(activeVoti.map(v => v.id));
   const activeEventi = S.eventi.filter(e => !e.deletedAt);
+  const activeAssenze = (S.assenze || []).filter(a => !a.deletedAt);
   return {
     version: 3,
     impostazioni: JSON.parse(JSON.stringify(S.impostazioni)),
@@ -610,6 +675,9 @@ export function preparaExport(S, includeSyncMeta = false) {
       data,
       materiaId: materiaId && activeMatIds.has(materiaId) ? materiaId : null,
       votoId: votoId && activeVotiIds.has(votoId) ? votoId : null
+    })),
+    assenze: activeAssenze.map(({ id, tipo, data, ore, minuti, oraEntrata, oraUscita, oraFineGiorno, oreGiorno, motivazione }) => ({
+      id, tipo, data, ore, minuti, oraEntrata: oraEntrata || null, oraUscita: oraUscita || null, oraFineGiorno: oraFineGiorno || null, oreGiorno: oreGiorno || 6, motivazione: motivazione || ''
     }))
   };
 }
@@ -620,7 +688,8 @@ export function vistaAttiva(S) {
   const matIds = new Set(materie.map(m => m.id));
   const voti = S.voti.filter(v => !v.deletedAt && matIds.has(v.materiaId));
   const eventi = S.eventi.filter(e => !e.deletedAt);
-  return { ...S, materie, voti, eventi };
+  const assenze = (S.assenze || []).filter(a => !a.deletedAt);
+  return { ...S, materie, voti, eventi, assenze };
 }
 
 /** Conversione colore qualsiasi (hex breve, hex lungo, rgb/rgba) -> rgba() sicuro per Canvas */

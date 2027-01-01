@@ -1,0 +1,8 @@
+# File personali e configurazioni locali (NON caricare su repository pubblici)
+config.js
+.firebaserc
+backup/
+data/
+*.local.json
+.DS_Store
+Thumbs.db

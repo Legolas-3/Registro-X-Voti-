@@ -98,7 +98,8 @@ function hydrateState(obj, deviceId) {
     impostazioni: normalizzaImpostazioni(obj.impostazioni || statoVuoto().impostazioni),
     materie: (obj.materie || []).map(m => ensureMeta(m, deviceId, now)),
     voti: (obj.voti || []).map(v => ensureMeta(v, deviceId, now)),
-    eventi: (obj.eventi || []).map(e => ensureMeta(e, deviceId, now))
+    eventi: (obj.eventi || []).map(e => ensureMeta(e, deviceId, now)),
+    assenze: (obj.assenze || []).map(a => ensureMeta(a, deviceId, now))
   };
   return s;
 }

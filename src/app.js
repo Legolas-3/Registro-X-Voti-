@@ -1,11 +1,11 @@
 'use strict';
 import {
   MESI, PALETTE, PERIODI, PRESETS, LAYOUTS, DENSITA, STATI, TIPI, LIV,
-  annoScolasticoDi, aggiungiGiorni, applicaLayout, arr2, calcolaWrapped, cmpData,
+  annoScolasticoDi, aggiungiGiorni, applicaLayout, arr2, calcolaRiepilogoAgenda, calcolaWrapped, cmpData,
   configurazioniSbloccate, cssPreset, dataMDvalida, dataTreMesiPrima, dataValida,
-  etichettaVoto, filtra, impacchetta, impattoVoti, interpolaBolla, limitaCursore,
+  etichettaVoto, filtra, fmtMinOre, fmtOreDec, impacchetta, impattoVoti, interpolaBolla, limitaCursore,
   mediaGenerale, mediaGiorno, mediaRaw, medieMateria, mesiScolastici,
-  normalizzaImpostazioni, notazione, obiettivoInverso, parseVoto, periodoDaData,
+  normalizzaImpostazioni, notazione, obiettivoInverso, parseOrarioMin, parseVoto, periodoDaData,
   preparaExport, raggioBolla, ricostruisciAData, serieMensili, simula, sommaPesata,
   stato, statoEvento, statistiche, statoVuoto, testiWrapped, toRgba, trend,
   validaDati, vistaAttiva, widgetsCompleti, widgetVisibili, norm
@@ -41,6 +41,7 @@ let lastSaveError = null;
 let syncState = { status: 'disabled', user: null, error: null, pending: 0, lastSyncedAt: null };
 let quarantinedData = null;
 let localBackupCandidate = null;
+let dirtySinceBackup = false;
 let deferredInstallPrompt = null;
 const isLocalHost = () => location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 let installDismissed = false;
@@ -51,10 +52,11 @@ let vista = 'home';
 const U = {
   ho: 'nome',
   anno: 'all',
-  vo: { per: '', tipo: '', q: '' },
-  an: { mat: 'gen', perGraf: 'anno', tipo: '', fascia: '', da: '', a: '', scope: 'gen', per: 'anno', T: '', n: '1', w: '1' },
+  vo: { per: '', tipo: '', q: '', selMat: null },
+  an: { mat: 'gen', perGraf: 'anno', selPt: null, tipo: '', fascia: '', da: '', a: '', scope: 'gen', per: 'anno', T: '', n: '1', w: '1' },
   rp: { medie: true, voti: false, graf: true },
   cal: 2026,
+  calPer: 'anno',
   mt: { rif: '', conf: 'oggi', altra: '' },
   edit: false,
   gr: new Set()
@@ -102,6 +104,7 @@ const IC = {
   home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',
   voti: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
   cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
+  agenda: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2M9 12h6M9 16h4',
   sim: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 100 4 2 2 0 100-4M9 15a2 2 0 100 4 2 2 0 100-4',
   ana: 'M5 20V12M12 20V5M19 20v-9',
   plus: 'M12 5v14M5 12h14',
@@ -292,6 +295,7 @@ function ricalcola(markDirty = true) {
 }
 
 async function agg(syncOpts = {}) {
+  dirtySinceBackup = true;
   await salva(syncOpts);
   render();
 }
@@ -305,8 +309,9 @@ const RR = 44, CC = 2 * Math.PI * RR;
 const anello = m => `<svg class="ring ${st(m)}" viewBox="0 0 100 100" role="img" aria-label="Media generale annuale ${fmt(m)} su 10"><defs><linearGradient id="gR"><stop offset="0" style="stop-color:var(--c)"/><stop offset="1" style="stop-color:color-mix(in srgb,var(--c),var(--ac2) var(--gm))"/></linearGradient></defs><g class="rg"><circle class="tr" cx="50" cy="50" r="${RR}"/><circle class="fg" cx="50" cy="50" r="${RR}" transform="rotate(-90 50 50)" stroke-dasharray="${CC}" stroke-dashoffset="${CC * (1 - (m === null ? 0 : Math.min(m, 10) / 10))}"/></g><text class="rt" x="50" y="57" text-anchor="middle">${fmt(m)}</text></svg>`;
 
 function spark(v, col) {
-  if (v.length < 2) return '';
-  const o = [...v].sort(cmpData), W = 240, H = 56, pad = 8;
+  const o = [...v].filter(x => x.tipo !== 'giustifica').sort(cmpData);
+  if (o.length < 2) return '';
+  const W = 240, H = 56, pad = 8;
   const x = i => pad + i * (W - pad * 2) / (o.length - 1);
   const y = n => H - pad - n / 10 * (H - pad * 2);
   const pts = o.map((e, i) => [x(i), y(e.valore)]);
@@ -330,7 +335,8 @@ function trendPill(v) {
   return `<span class="trend-pill nv">${v.length === 0 ? 'Nessun voto' : v.length === 1 ? '1 voto' : `${v.length} voti`}</span>`;
 }
 
-const riga = v => `<div class="li ${st(v.valore)}"><b class="vv">${fv(v.valore)}</b><div class="d"><span>${esc(v.descrizione) || '<em>Senza descrizione</em>'}</span><small>${fmtData(v.data)}${v.peso !== 1 ? ` · peso ${fv(v.peso)}` : ''} · ${v.tipo}</small></div>${ib('edv', v.id, 'edit', 'Modifica voto')}${ib('delv', v.id, 'trash', 'Elimina voto')}</div>`;
+const votoBadge = v => v.tipo === 'giustifica' ? `<b class="vv giust" title="Giustifica (non fa media)">G</b>` : `<b class="vv">${fv(v.valore)}</b>`;
+const riga = v => `<div class="li ${v.tipo === 'giustifica' ? 'nv' : st(v.valore)}">${votoBadge(v)}<div class="d"><span>${esc(v.descrizione) || (v.tipo === 'giustifica' ? '<em>Giustifica</em>' : '<em>Senza descrizione</em>')}</span><small>${fmtData(v.data)}${v.tipo !== 'giustifica' && v.peso !== 1 ? ` · peso ${fv(v.peso)}` : ''} · ${v.tipo === 'giustifica' ? 'giustifica (non fa media)' : v.tipo}</small></div>${ib('edv', v.id, 'edit', 'Modifica voto')}${ib('delv', v.id, 'trash', 'Elimina voto')}</div>`;
 const sezione = (p, v) => `<div class="per"><h4><span>${p}</span><span>${v.length}</span></h4>${v.length ? [...v].sort(cmpData).reverse().map(riga).join('') : '<p class="mu" style="margin:4px 0 0;font-size:13px">Nessun voto</p>'}</div>`;
 const VUOTO = `<div class="empty gl"><h2>Qui compariranno le tue materie</h2><p>Inizia aggiungendo una materia con il pulsante + qui sotto, oppure importa un backup JSON esistente.</p><div class="empty-actions"><button class="btn pri" data-a="nm">Aggiungi materia</button><button class="btn" data-a="impf">Importa JSON</button><button class="btn" data-a="openCloud">Attiva sincronizzazione</button></div></div>`;
 
@@ -345,6 +351,9 @@ function topBanners() {
   if (localBackupCandidate) {
     const nm = localBackupCandidate.materie.length, nv = localBackupCandidate.voti.length, ne = localBackupCandidate.eventi.length;
     html += `<div class="alert-bar ok"><div class="msg"><b>Trovato il tuo backup JSON locale (${nm} materie, ${nv} voti, ${ne} eventi)</b><small>Clicca per caricare i tuoi veri dati (eventuali dati di prova verranno prima salvati negli snapshot).</small></div><div class="actions"><button class="btn sm pri" data-a="applyLocalBackup">Carica il mio backup</button><button class="btn sm" data-a="dismissLocalBackup">Ignora</button></div></div>`;
+  }
+  if (dirtySinceBackup && (S.materie.length || S.voti.length || (S.assenze || []).length)) {
+    html += `<div class="alert-bar ok"><div class="msg"><b>Hai nuove modifiche non ancora esportate su file JSON</b><small>Prima di chiudere l'app puoi scaricare una copia aggiornata (non sovrascrive i vecchi backup).</small></div><div class="actions"><button class="btn sm pri" data-a="esp">Salva JSON aggiornato</button><button class="btn sm" data-a="dismissDirty">Dopo</button></div></div>`;
   }
   if (meta.conflicts && meta.conflicts.length) {
     const n = meta.conflicts.length;
@@ -368,15 +377,53 @@ const isStandalone = () => window.matchMedia('(display-mode: standalone)').match
 function vVoti() {
   const o = U.vo, L = lista().sort(perNome);
   if (!L.length) return VUOTO;
-  const q = norm(o.q || '');
   const smRes = simAttiva() ? simulaAttiva() : null;
+
+  // Vista dettaglio split: tutti i voti della materia selezionata a sinistra + riepilogo/azioni a destra
+  if (o.selMat) {
+    const item = L.find(x => x.m.id === o.selMat);
+    if (!item) { o.selMat = null; }
+    else {
+      const { m, v, me } = item;
+      const gCount = v.filter(x => x.tipo === 'giustifica').length;
+      const isMot = /motor|sport|ginnast/i.test(m.nome);
+      const s = st(me.anno);
+      return bannerSim() + `<div class="tb" style="margin-bottom:12px">
+        <button class="btn" data-a="votiBack">← Tutte le materie</button>
+        <button class="btn pri" data-a="addvMat" data-id="${m.id}">+ Aggiungi voto</button>
+        <button class="btn" style="color:#60a5fa;border-color:rgba(59,130,246,.45)" data-a="addGiust" data-id="${m.id}">+ Giustifica (G)</button>
+      </div>
+      <div class="voti-split">
+        <section class="card gl" style="--a:${m.colore}">
+          <header>
+            <div style="display:flex;align-items:center"><span class="sub-ico" aria-hidden="true">${subjectIcon(m.nome)}</span><h2 style="font-size:20px">${esc(m.nome)}</h2></div>
+            <span class="anno-pill ${s}">Anno ${fmt(me.anno)}</span>
+          </header>
+          ${PERIODI.map(p => sezione(p, v.filter(x => x.periodo === p))).join('')}
+        </section>
+        <aside class="card gl voti-side" style="--a:${m.colore}">
+          <h3>Riepilogo ${esc(m.nome)}</h3>
+          <div class="avgs">${mb('Anno', me.anno, 1)}<div class="two">${mb('Trimestre', me.tri)}${mb('Pentamestre', me.pen)}</div></div>
+          <div class="bar ${s}" role="progressbar" aria-label="Media Anno" aria-valuemin="0" aria-valuemax="10" aria-valuenow="${me.anno === null ? 0 : arr2(me.anno)}"><i style="--p:${me.anno === null ? 0 : Math.min(me.anno / 10, 1)}"></i></div>
+          <div class="meta"><span class="badge ${s}">${STATI[s]}</span>${trendPill(v)}${gCount || isMot ? `<span class="giust-pill">${gCount} G</span>` : ''}</div>
+          ${spark(v, m.colore)}
+          <div class="rw" style="justify-content:flex-start;margin-top:16px">
+            <button class="btn sm" data-a="simQuick" data-id="${m.id}">Se prendo...</button>
+            <button class="btn sm" data-a="det" data-id="${m.id}">Modifica materia</button>
+          </div>
+        </aside>
+      </div>`;
+    }
+  }
+
+  const q = norm(o.q || '');
   const blocchi = L.map(x => {
     const matMatch = !q || norm(x.m.nome).includes(q);
-    const vv = x.v.filter(v => (!o.tipo || v.tipo === o.tipo) && (!o.per || v.periodo === o.per) && (matMatch || norm(v.descrizione).includes(q) || fv(v.valore).includes(q)));
+    const vv = x.v.filter(v => (!o.tipo || v.tipo === o.tipo) && (!o.per || v.periodo === o.per) && (matMatch || norm(v.descrizione).includes(q) || (v.tipo === 'giustifica' ? 'g giustifica'.includes(q) : fv(v.valore).includes(q))));
     if (!vv.length) return '';
     const simTxt = smRes && smRes.materie[x.m.id] && smRes.materie[x.m.id].dopo.anno !== null
       ? `<em class="simv">Simulata ${fmt(smRes.materie[x.m.id].dopo.anno)}</em>` : '';
-    return `<section class="card gl" style="--a:${x.m.colore}"><header><button class="lk" data-a="det" data-id="${x.m.id}"><span class="sub-ico" aria-hidden="true">${subjectIcon(x.m.nome)}</span><span>${esc(x.m.nome)}</span></button><span class="anno-pill ${st(x.me.anno)}">Anno ${fmt(x.me.anno)}</span>${simTxt}</header>${(o.per ? [o.per] : PERIODI).map(p => sezione(p, vv.filter(v => v.periodo === p))).join('')}</section>`;
+    return `<section class="card gl" style="--a:${x.m.colore}"><header><button class="lk" data-a="votiOpenMat" data-id="${x.m.id}"><span class="sub-ico" aria-hidden="true">${subjectIcon(x.m.nome)}</span><span>${esc(x.m.nome)}</span></button><span class="anno-pill ${st(x.me.anno)}">Anno ${fmt(x.me.anno)}</span>${simTxt}</header>${(o.per ? [o.per] : PERIODI).map(p => sezione(p, vv.filter(v => v.periodo === p))).join('')}</section>`;
   }).join('');
   return bannerSim() + `<div class="filt"><label>Cerca<input type="search" data-u="vo.q" data-f="r" placeholder="Materia, descrizione, voto..." value="${esc(o.q || '')}"></label><label>Periodo<select data-u="vo.per" data-f="r">${opt([['', 'Anno (tutti)'], ['Trimestre', 'Trimestre'], ['Pentamestre', 'Pentamestre']], o.per)}</select></label><label>Tipo di prova<select data-u="vo.tipo" data-f="r">${opt(TIPI, o.tipo)}</select></label></div>` + (blocchi ? `<div class="grid">${blocchi}</div>` : '<p class="note gl">Nessun voto con questi filtri.</p>');
 }
@@ -414,45 +461,70 @@ ${U.mt.conf === 'altra' ? `<label>Data di confronto<input type="date" max="${ogg
 <div class="rw"><button class="btn" data-a="wrap">School Wrapped</button><button class="btn pri" data-a="rep">Crea report</button></div></section>`;
 }
 
+let anaPointsCache = [];
+function renderAnaPopup() {
+  const popEl = $('#anaPointPopup');
+  if (!popEl) return;
+  const idx = U.an.selPt;
+  const pt = idx !== null && idx !== undefined ? anaPointsCache[idx] : null;
+  if (!pt) { popEl.innerHTML = ''; return; }
+  const m = matById(pt.materiaId);
+  popEl.innerHTML = `<div class="ana-popup">
+    ${votoBadge(pt.raw)}
+    <div class="d">
+      <span><b>${esc(m ? m.nome : 'Materia')}</b>${pt.descrizione ? ' · ' + esc(pt.descrizione) : ''}</span>
+      <small>${fmtData(pt.data)} · ${pt.tipo} · media progressiva <b>${fmt(pt.media)}</b></small>
+    </div>
+    <button type="button" class="ib" data-a="anaPtClose" aria-label="Chiudi dettaglio punto">${ico('x', 18)}</button>
+  </div>`;
+}
+
 function anaChart() {
   const box = $('#anaChartBox'); if (!box) return;
   const a = U.an, per = a.perGraf === 'anno' ? null : a.perGraf;
   const isGen = a.mat === 'gen';
   const mat = isGen ? null : matById(a.mat);
   const votiSrc = (isGen ? S.voti : S.voti.filter(v => v.materiaId === a.mat))
-    .filter(v => !per || v.periodo === per)
+    .filter(v => v.tipo !== 'giustifica' && (!per || v.periodo === per))
     .sort(cmpData);
 
   if (!votiSrc.length) {
+    anaPointsCache = [];
+    U.an.selPt = null;
     box.innerHTML = '<p class="mu" style="margin-top:12px">Nessun voto disponibile per questa selezione.</p>';
     return;
   }
 
-  // Costruisci serie progressiva della media ponderata nel tempo (per vedere l'evoluzione reale nell'anno!)
   let accW = 0, accVW = 0;
   const points = votiSrc.map(v => {
     accW += v.peso;
     accVW += v.valore * v.peso;
     const m = matById(v.materiaId);
     return {
+      raw: v,
+      materiaId: v.materiaId,
+      colore: m ? m.colore : '#f2b35a',
       data: v.data,
+      tipo: v.tipo,
+      descrizione: v.descrizione,
       voto: v.valore,
-      media: accVW / accW,
-      label: `${m ? m.nome + ': ' : ''}${fv(v.valore)} (${fmtData(v.data)}) → media ${fmt(accVW / accW)}`
+      media: accVW / accW
     };
   });
+  anaPointsCache = points;
+  if (U.an.selPt !== null && U.an.selPt >= points.length) U.an.selPt = null;
 
-  const vals = points.map(p => p.media);
+  const vals = points.flatMap(p => [p.voto, p.media]);
   const minVal = Math.max(0, Math.floor(Math.min(5, ...vals, ...(mat && mat.obiettivo ? [mat.obiettivo] : []))) - 0.5);
   const maxVal = 10;
-  const W = 680, H = 250, l = 34, r = 18, t = 18, b = 32;
+  const W = 680, H = 260, l = 34, r = 18, t = 18, b = 32;
   const x = i => points.length === 1 ? (W + l - r) / 2 : l + i * (W - l - r) / (points.length - 1);
   const y = v => t + (maxVal - v) / (maxVal - minVal) * (H - t - b);
   const col = mat ? mat.colore : 'var(--ac)';
 
-  let pathD = `M ${x(0).toFixed(1)},${y(points[0].media).toFixed(1)}`;
+  let pathD = `M ${x(0).toFixed(1)},${y(points[0].voto).toFixed(1)}`;
   for (let i = 1; i < points.length; i++) {
-    const x0 = x(i - 1), y0 = y(points[i - 1].media), x1 = x(i), y1 = y(points[i].media), cx = (x0 + x1) / 2;
+    const x0 = x(i - 1), y0 = y(points[i - 1].voto), x1 = x(i), y1 = y(points[i].voto), cx = (x0 + x1) / 2;
     pathD += ` C ${cx.toFixed(1)},${y0.toFixed(1)} ${cx.toFixed(1)},${y1.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`;
   }
   const areaD = points.length > 1
@@ -471,13 +543,21 @@ function anaChart() {
   const s = statistiche(votiSrc);
   const mediaAtt = mediaRaw(votiSrc);
   const svg = `<svg class="ana-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafico andamento annuale">
-    <defs><linearGradient id="anaGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${col}" stop-opacity="0.34"/><stop offset="100%" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
+    <defs><linearGradient id="anaGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${col}" stop-opacity="0.30"/><stop offset="100%" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
     ${grid}
     <line x1="${l}" x2="${W - r}" y1="${y(6).toFixed(1)}" y2="${y(6).toFixed(1)}" stroke="var(--ok)" stroke-dasharray="5 4" stroke-width="1.5"/>
     ${objLine}
     ${areaD ? `<path d="${areaD}" fill="url(#anaGrad)"/>` : ''}
-    ${points.length > 1 ? `<path d="${pathD}" fill="none" stroke="${col}" stroke-width="3" stroke-linecap="round"/>` : ''}
-    ${points.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.media).toFixed(1)}" r="4.5" fill="${col}" stroke="var(--s2)" stroke-width="2"><title>${esc(p.label)}</title></circle>`).join('')}
+    ${points.length > 1 ? `<path d="${pathD}" fill="none" stroke="${col}" stroke-width="2.8" stroke-linecap="round"/>` : ''}
+    ${points.map((p, i) => {
+      const sel = U.an.selPt === i;
+      const cx = x(i).toFixed(1), cy = y(p.voto).toFixed(1);
+      return `<g class="ana-dot" data-a="anaPt" data-id="${i}" role="button" tabindex="0" aria-label="Voto ${fv(p.voto)}">
+        <circle cx="${cx}" cy="${cy}" r="14" fill="transparent"/>
+        ${sel ? `<circle cx="${cx}" cy="${cy}" r="9" fill="none" stroke="${p.colore}" stroke-width="2.5"/>` : ''}
+        <circle cx="${cx}" cy="${cy}" r="${sel ? 6.5 : 5.5}" fill="${p.colore}" stroke="var(--s2)" stroke-width="2"/>
+      </g>`;
+    }).join('')}
     <text x="${l}" y="${H - 8}">${fmtData(points[0].data)}</text>
     ${points.length > 1 ? `<text x="${W - r}" y="${H - 8}" text-anchor="end">${fmtData(points[points.length - 1].data)}</text>` : ''}
   </svg>`;
@@ -487,7 +567,11 @@ function anaChart() {
     <div><b>${s.n}</b><span>Prove svolte</span></div>
     <div><b class="ok" style="color:var(--c)">${fv(s.max.valore)}</b><span>Voto più alto</span></div>
     <div><b class="ba" style="color:var(--c)">${fv(s.min.valore)}</b><span>Voto più basso</span></div>
-  </div>${svg}<p class="mu" style="margin:4px 0 0">La curva mostra l'andamento progressivo della tua media nel tempo. Passa sopra i punti per i dettagli.</p>`;
+  </div>
+  <div id="anaPointPopup"></div>
+  ${svg}
+  <p class="mu" style="margin:6px 0 0">Ogni puntino colorato è un voto e l'onda li collega esattamente punto per punto. <b>Clicca su un puntino</b> per vedere i dettagli qui sopra.</p>`;
+  renderAnaPopup();
 }
 
 function heat() {
@@ -518,6 +602,7 @@ const VISTE = [
   ['home', 'Home', vHome],
   ['voti', 'Voti', vVoti],
   ['cal', 'Calendario', vCal],
+  ['agenda', 'Agenda', vAgenda],
   ['sim', 'Simulatore', vSim],
   ['ana', 'Analisi', vAnalisi]
 ];
@@ -635,31 +720,36 @@ function formVoto(vid, pre) {
   if (!S.materie.length) { avviso('Aggiungi prima una materia.'); return formMateria(); }
   const v = vid ? rawState.voti.find(x => x.id === vid && !x.deletedAt) : null;
   const i = I();
-  const nt0 = v ? notazione(v.valore, i.modificatore) : '';
+  const isGiustInit = v ? v.tipo === 'giustifica' : Boolean(pre && pre.giustifica);
+  const nt0 = v ? (isGiustInit ? '' : notazione(v.valore, i.modificatore)) : '';
   const pm = pre || {}, dd = pm.data || oggi();
   const dv = v || {
     materiaId: S.materie.some(m => m.id === pm.materiaId) ? pm.materiaId : S.materie[0].id,
     descrizione: '',
     data: dd,
-    tipo: 'scritto',
+    tipo: isGiustInit ? 'giustifica' : 'scritto',
     periodo: periodoDaData(dd, i.inizioPentamestre),
     periodoManuale: false,
     peso: 1
   };
   let man = dv.periodoManuale;
-  const leggi = f => v && f.voto.value.trim() === nt0 ? { valore: v.valore } : parseVoto(f.voto.value, i.modificatore);
+  const leggi = f => {
+    if (f.tipo.value === 'giustifica') return { valore: 0, giustifica: true };
+    return v && !isGiustInit && f.voto.value.trim() === nt0 ? { valore: v.valore } : parseVoto(f.voto.value, i.modificatore);
+  };
   const backToDay = pm.returnToDay ? () => giornoSheet(pm.returnToDay, pm.returnToDay.slice(0, 7)) : null;
 
   const quick = [4, 5, 6, 7, 8, 9, 10].map(n => `<button type="button" class="qbtn" data-qv="${n}">${n}</button>`).join('')
-    + ['-', '½', '+'].map(m => `<button type="button" class="qbtn mod" data-qm="${m}">${m}</button>`).join('');
+    + ['-', '½', '+'].map(m => `<button type="button" class="qbtn mod" data-qm="${m}">${m}</button>`).join('')
+    + `<button type="button" class="qbtn" style="color:#60a5fa;border-color:rgba(59,130,246,.45)" id="btnGiustQuick">G (Giustifica)</button>`;
 
   scheda(
-    v ? 'Modifica voto' : 'Nuovo voto',
+    v ? 'Modifica voto' : (isGiustInit ? 'Nuova giustifica (G)' : 'Nuovo voto'),
     `<label>Materia<select name="mat">${opt(S.materie.map(m => [m.id, esc(m.nome)]), dv.materiaId)}</select></label>
-<label>Voto<input name="voto" value="${esc(nt0)}" inputmode="decimal" placeholder="7, 7+, 6½, 7,25" aria-describedby="pv"></label>
+<label id="lblVoto">Voto<input name="voto" value="${esc(nt0)}" inputmode="decimal" placeholder="7, 7+, 6½, 7,25" aria-describedby="pv"></label>
 <div class="qgrades" aria-label="Inserimento rapido voto">${quick}</div>
 <p id="pv" class="prev" aria-live="polite"></p>
-<label>Descrizione (facoltativa)<input name="desc" maxlength="80" value="${esc(dv.descrizione)}"></label>
+<label>Descrizione (facoltativa)<input name="desc" maxlength="80" placeholder="${isGiustInit ? 'es. Certificato / Assenza' : ''}" value="${esc(dv.descrizione)}"></label>
 <div class="grid2"><label>Data<input type="date" name="data" value="${dv.data}"></label><label>Tipo<select name="tipo">${opt(TIPI.slice(1), dv.tipo)}</select></label>
 <label>Periodo<select name="per">${opt(PERIODI.map(p => [p, p]), dv.periodo)}</select></label><label>Peso<select name="peso">${opt(Array.from({ length: 10 }, (_, k) => [(k + 1) / 2, fv((k + 1) / 2)]), dv.peso)}</select></label></div>
 <button type="button" class="btn sm" id="autoPerBtn" style="display:${man ? 'inline-flex' : 'none'}">Ripristina periodo automatico</button>`,
@@ -668,8 +758,8 @@ function formVoto(vid, pre) {
       if (!dataValida(f.data.value)) return 'Inserisci una data valida.';
       const o = {
         materiaId: f.mat.value,
-        valore: r.valore,
-        peso: +f.peso.value,
+        valore: r.giustifica ? 0 : r.valore,
+        peso: r.giustifica ? 1 : +f.peso.value,
         tipo: f.tipo.value,
         descrizione: f.desc.value.trim(),
         data: f.data.value,
@@ -691,17 +781,29 @@ function formVoto(vid, pre) {
         }
       }
       await agg({ queueItems: queue });
-      avviso(v ? 'Voto aggiornato.' : `Voto ${fmt(r.valore)} salvato.`, { ok: true });
+      avviso(o.tipo === 'giustifica' ? 'Giustifica (G) salvata (non fa media).' : (v ? 'Voto aggiornato.' : `Voto ${fmt(r.valore)} salvato.`), { ok: true });
     },
     (f, fm) => {
       const pv = fm.querySelector('#pv');
       const autoBtn = fm.querySelector('#autoPerBtn');
       const prev = () => {
+        if (f.tipo.value === 'giustifica') {
+          f.voto.disabled = true;
+          f.peso.disabled = true;
+          pv.className = 'prev';
+          pv.style.color = '#60a5fa';
+          pv.textContent = 'G → Giustifica blu (non influisce sulle medie)';
+          return;
+        }
+        f.voto.disabled = false;
+        f.peso.disabled = false;
+        pv.style.color = '';
         const t = f.voto.value.trim(), r = leggi(f);
         pv.className = 'prev ' + (r.errore ? 'ba' : 'ok');
         pv.textContent = !t ? '' : r.errore || `${t} → ${fmt(r.valore)}`;
       };
       f.voto.oninput = prev;
+      f.tipo.onchange = prev;
       prev();
       f.data.onchange = () => { if (!man && dataValida(f.data.value)) f.per.value = periodoDaData(f.data.value, i.inizioPentamestre); };
       f.per.onchange = () => { man = true; autoBtn.style.display = 'inline-flex'; };
@@ -710,11 +812,13 @@ function formVoto(vid, pre) {
         autoBtn.style.display = 'none';
         if (dataValida(f.data.value)) f.per.value = periodoDaData(f.data.value, i.inizioPentamestre);
       };
+      fm.querySelector('#btnGiustQuick').onclick = () => { f.tipo.value = 'giustifica'; prev(); };
       fm.querySelectorAll('[data-qv]').forEach(b => {
-        b.onclick = () => { f.voto.value = b.dataset.qv; prev(); f.voto.focus(); };
+        b.onclick = () => { if (f.tipo.value === 'giustifica') f.tipo.value = 'scritto'; f.voto.value = b.dataset.qv; prev(); f.voto.focus(); };
       });
       fm.querySelectorAll('[data-qm]').forEach(b => {
         b.onclick = () => {
+          if (f.tipo.value === 'giustifica') f.tipo.value = 'scritto';
           const cur = f.voto.value.replace(/[+-½]+$/, '').trim();
           f.voto.value = (cur || '6') + b.dataset.qm;
           prev();
@@ -866,10 +970,14 @@ function downloadJson(obj, filename) {
 }
 
 function esporta(includeMeta = false) {
-  const d = oggi();
+  const [yy, mm, dd] = oggi().split('-');
+  const dataIt = `${dd}-${mm}-${yy}`;
   const payload = preparaExport(rawState, includeMeta);
-  downloadJson(payload, includeMeta ? `registro-voti-completo-${d}.json` : `registro-voti-${d}.json`);
-  avviso('Backup JSON scaricato.', { ok: true });
+  const nome = includeMeta ? `Json Voti completo aggiornato ${dataIt}.json` : `Json Voti aggiornato ${dataIt}.json`;
+  downloadJson(payload, nome);
+  dirtySinceBackup = false;
+  render();
+  avviso(`Salvato "${nome}".`, { ok: true });
 }
 
 async function importa(e) {
@@ -987,7 +1095,7 @@ function applicaTema() {
   if (metaTheme) metaTheme.content = getComputedStyle(r).getPropertyValue('--bg1').trim() || '#0b0f14';
 }
 
-/* ============ CALENDARIO ============ */
+/* ============ CALENDARIO & AGENDA ============ */
 const SIMB = {
   verifica: 'M6 1l5 5-5 5-5-5z',
   compito: 'M6 1.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9z',
@@ -998,21 +1106,48 @@ const evCls = s => s === 'programmata' ? 'e-p' : s === 'da valutare' ? 'e-d' : s
 const simbolo = (tipo, cls) => `<svg class="ev ${cls}" viewBox="0 0 12 12" aria-hidden="true"><path d="${SIMB[tipo]}"/></svg>`;
 const evSvg = e => simbolo(e.tipo, evCls(statoEvento(e, S.voti, oggi())));
 
+const AG_LABEL = {
+  assenza: { sig: 'A', nome: 'Assenza' },
+  ritardo_breve: { sig: 'RB', nome: 'Ritardo breve' },
+  ritardo: { sig: 'R', nome: 'Ritardo' },
+  uscita: { sig: 'U', nome: 'Uscita anticipata' },
+  assemblea: { sig: 'ASM', nome: 'Assemblea (4 ore)' }
+};
+
 function datiGiorni() {
-  const gv = {}, ge = {};
+  const gv = {}, ge = {}, ga = {};
   S.voti.forEach(v => (gv[v.data] = gv[v.data] || []).push(v));
   S.eventi.forEach(e => (ge[e.data] = ge[e.data] || []).push(e));
-  return { gv, ge };
+  (S.assenze || []).forEach(a => (ga[a.data] = ga[a.data] || []).push(a));
+  return { gv, ge, ga };
 }
 
 function cella(d, ix, grande, OG) {
-  const v = ix.gv[d] || [], e = ix.ge[d] || [], n = +d.slice(8), cls = ['dy'];
-  if (v.length) cls.push('hv', st(mediaGiorno(v, d)));
+  const v = ix.gv[d] || [], e = ix.ge[d] || [], ag = ix.ga[d] || [], n = +d.slice(8), cls = ['dy'];
+  const votiVal = v.filter(x => x.tipo !== 'giustifica');
+  const hasA = ag.some(x => x.tipo === 'assenza');
+  const hasR = ag.some(x => x.tipo === 'ritardo');
+  const hasRB = ag.some(x => x.tipo === 'ritardo_breve');
+  const hasU = ag.some(x => x.tipo === 'uscita');
+
+  if (hasA) cls.push('ag-a');
+  else if (hasR) cls.push('ag-r');
+  else if (hasRB) cls.push('ag-rb');
+  else if (hasU) cls.push('ag-u');
+  else if (votiVal.length) cls.push('hv', st(mediaGiorno(votiVal, d)));
+
   if (d === OG) cls.push('oggi');
   if (d.slice(5) === I().inizioPentamestre) cls.push('ip');
-  const inner = `<span>${n}</span><span class="dr">${'<i></i>'.repeat(Math.min(v.length, 3))}${e.slice(0, 2).map(evSvg).join('')}</span>`;
+
+  let badge = '';
+  if (hasA) badge = '<span class="ag-tag a">A</span>';
+  else if (hasR) badge = '<span class="ag-tag r">R</span>';
+  else if (hasRB) badge = '<span class="ag-tag rb">RB</span>';
+  else if (hasU) badge = '<span class="ag-tag u">U</span>';
+
+  const inner = `<span>${n}</span><span class="dr">${badge}${'<i></i>'.repeat(Math.min(v.length, hasA || hasR || hasRB || hasU ? 1 : 3))}${e.slice(0, hasA || hasR || hasRB || hasU ? 0 : 2).map(evSvg).join('')}</span>`;
   return grande
-    ? `<button class="${cls.join(' ')}" data-a="giorno" data-id="${d}" aria-label="${n} ${MESI[+d.slice(5, 7) - 1].toLowerCase()}: ${v.length} voti, ${e.length} eventi">${inner}</button>`
+    ? `<button class="${cls.join(' ')}" data-a="giorno" data-id="${d}" aria-label="${n} ${MESI[+d.slice(5, 7) - 1].toLowerCase()}: ${v.length} voti, ${e.length} eventi, ${ag.length} voci agenda">${inner}</button>`
     : `<span class="${cls.join(' ')}">${inner}</span>`;
 }
 
@@ -1024,29 +1159,235 @@ function griglia(a, m, ix, grande) {
 }
 
 function vCal() {
-  const a0 = U.cal, ix = datiGiorni(), mesi = mesiScolastici(a0), chiavi = Object.keys(ix.gv).concat(Object.keys(ix.ge));
+  const a0 = U.cal, ix = datiGiorni(), tuttiMesi = mesiScolastici(a0);
   const OG = oggi(), curYM = OG.slice(0, 7);
-  const nav = `<div class="cy"><button class="ib" data-a="cy" data-id="-1" aria-label="Anno scolastico precedente">${ico('left')}</button><b>${a0}/${String(a0 + 1).slice(2)}</b><button class="ib" data-a="cy" data-id="1" aria-label="Anno scolastico successivo">${ico('right')}</button></div>`;
-  if (!mesi.some(x => chiavi.some(d => d.startsWith(x.chiave)))) {
-    return nav + '<div class="empty gl"><h2>Nessun dato in questo anno scolastico</h2><p>Aggiungi voti o eventi con il pulsante +.</p></div>';
-  }
-  const vAnno = S.voti.filter(v => mesi.some(m => v.data.startsWith(m.chiave)));
-  const eAnno = S.eventi.filter(e => mesi.some(m => e.data.startsWith(m.chiave)));
-  const progN = eAnno.filter(e => statoEvento(e, S.voti, OG) === 'programmata').length;
-  const evalN = eAnno.filter(e => statoEvento(e, S.voti, OG) === 'da valutare').length;
-  const statsBar = `<div class="sum" style="margin-bottom:14px"><div><b>${vAnno.length}</b><span>Voti nell'anno</span></div><div><b>${progN}</b><span>Verifiche programmate</span></div><div><b>${evalN}</b><span>Da valutare</span></div><div><b>${eAnno.length}</b><span>Eventi totali</span></div></div>`;
+  const ip = I().inizioPentamestre;
+  const mesi = U.calPer === 'anno'
+    ? tuttiMesi
+    : tuttiMesi.filter(m => periodoDaData(`${m.chiave}-15`, ip) === U.calPer);
+
+  const segHtml = `<div class="cal-seg" role="group" aria-label="Periodo calendario">
+    <button data-a="calPer" data-id="anno" aria-pressed="${U.calPer === 'anno'}">Intero anno</button>
+    <button data-a="calPer" data-id="Trimestre" aria-pressed="${U.calPer === 'Trimestre'}">Trimestre</button>
+    <button data-a="calPer" data-id="Pentamestre" aria-pressed="${U.calPer === 'Pentamestre'}">Pentamestre</button>
+  </div>`;
+
+  const nav = `<div class="cy"><button class="ib" data-a="cy" data-id="-1" aria-label="Anno scolastico precedente">${ico('left')}</button><b>${a0}/${String(a0 + 1).slice(2)}</b><button class="ib" data-a="cy" data-id="1" aria-label="Anno scolastico successivo">${ico('right')}</button>${segHtml}</div>`;
+
+  const vFilt = S.voti.filter(v => v.tipo !== 'giustifica' && mesi.some(m => v.data.startsWith(m.chiave)));
+  const nVerifiche = vFilt.filter(v => v.tipo === 'scritto').length;
+  const nInterr = vFilt.filter(v => v.tipo === 'orale').length;
+  const nTotVoti = vFilt.length;
+  const agFilt = (S.assenze || []).filter(a => mesi.some(m => a.data.startsWith(m.chiave)));
+  const agSum = calcolaRiepilogoAgenda(agFilt);
+
+  const statsBar = `<div class="sum" style="margin-bottom:14px">
+    <div><b>${nVerifiche}</b><span>Verifiche (scritto)</span></div>
+    <div><b>${nInterr}</b><span>Interrogazioni (orale)</span></div>
+    <div><b>${nTotVoti}</b><span>Voti totali</span></div>
+    <div><b style="color:${agSum.minAssenze > 0 ? '#f87171' : 'var(--tx)'}">${fmtMinOre(agSum.minAssenze)}</b><span>Ore d'assenza</span></div>
+  </div>`;
+
   const leg = [
+    ['<span class="ag-tag a" style="background:#dc2626;padding:2px 5px">A</span>', 'Assenza'],
+    ['<span class="ag-tag r" style="background:rgba(249,115,22,.22);padding:2px 5px">R</span>', 'Ritardo'],
+    ['<span class="ag-tag rb" style="background:rgba(234,179,8,.22);padding:2px 5px">RB</span>', 'Ritardo breve'],
+    ['<span class="ag-tag u" style="background:rgba(250,204,21,.22);padding:2px 5px">U</span>', 'Uscita'],
     [simbolo('verifica', 'e-p'), 'Verifica programmata'],
-    [simbolo('verifica', 'e-d'), 'Verifica da valutare'],
-    [simbolo('verifica', 'e-v'), 'Verifica con voto'],
-    [simbolo('compito', 'e-n'), 'Compito'],
-    [simbolo('obiettivo', 'e-n'), 'Obiettivo'],
-    [simbolo('altro', 'e-n'), 'Altro']
+    [simbolo('verifica', 'e-d'), 'Da valutare'],
+    [simbolo('verifica', 'e-v'), 'Con voto']
   ];
-  return nav + statsBar + `<div class="cgrid">${mesi.map(x => {
+
+  const zoomed = U.calPer !== 'anno';
+  return nav + statsBar + `<div class="cgrid${zoomed ? ' zoomed' : ''}">${mesi.map(x => {
     const nv = S.voti.filter(v => v.data.startsWith(x.chiave)).length;
-    return `<button class="mn gl${x.chiave === curYM ? ' cur-m' : ''}" data-a="mese" data-id="${x.chiave}" aria-label="${MESI[x.mese - 1]} ${x.anno}: ${nv} voti"><span class="mh"><span>${MESI[x.mese - 1]}</span><span class="mu">${nv ? nv + ' voti' : ''}</span></span>${griglia(x.anno, x.mese, ix, false)}</button>`;
+    return `<button class="mn gl${x.chiave === curYM ? ' cur-m' : ''}" data-a="mese" data-id="${x.chiave}" aria-label="${MESI[x.mese - 1]} ${x.anno}: ${nv} voti"><span class="mh"><span>${MESI[x.mese - 1]} ${zoomed ? x.anno : ''}</span><span class="mu">${nv ? nv + ' voti' : ''}</span></span>${griglia(x.anno, x.mese, ix, false)}</button>`;
   }).join('')}</div><div class="leg">${leg.map(([s, t]) => `<span>${s}${t}</span>`).join('')}<span>Linea ambra: inizio del Pentamestre</span></div>`;
+}
+
+function vAgenda() {
+  const list = [...(S.assenze || [])].sort((a, b) => a.data < b.data ? 1 : a.data > b.data ? -1 : (b.updatedAt || 0) - (a.updatedAt || 0));
+  const sum = calcolaRiepilogoAgenda(list);
+
+  const quickBtns = `<div class="ag-quick">
+    <button class="btn" style="background:rgba(220,38,38,.18);border-color:rgba(220,38,38,.55);color:#fca5a5" data-a="newAg" data-id="assenza">+ Assenza (A)</button>
+    <button class="btn" style="background:rgba(234,179,8,.16);border-color:rgba(234,179,8,.5);color:#fde047" data-a="newAg" data-id="ritardo_breve">+ Ritardo breve (RB)</button>
+    <button class="btn" style="background:rgba(249,115,22,.16);border-color:rgba(249,115,22,.5);color:#fdba74" data-a="newAg" data-id="ritardo">+ Ritardo (R)</button>
+    <button class="btn" style="background:rgba(250,204,21,.15);border-color:rgba(250,204,21,.45);color:#fef08a" data-a="newAg" data-id="uscita">+ Uscita (U)</button>
+    <button class="btn" style="background:rgba(168,85,247,.16);border-color:rgba(168,85,247,.5);color:#d8b4fe" data-a="newAg" data-id="assemblea">+ Assemblea (4h)</button>
+  </div>`;
+
+  const missBanner = sum.senzaMotivazione > 0
+    ? `<div class="alert-bar wa"><div class="msg"><b>${sum.senzaMotivazione} ${sum.senzaMotivazione === 1 ? 'voce senza' : 'voci senza'} motivazione</b><small>Ricordati di scrivere la motivazione per assenze, ritardi e uscite.</small></div></div>`
+    : '';
+
+  const rows = list.length ? `<div class="rec gl">${list.map(a => {
+    const info = AG_LABEL[a.tipo] || { sig: '?', nome: a.tipo };
+    let det = fmtData(a.data);
+    if (a.tipo === 'assenza') det += ` · ${a.oreGiorno || 6} ore (${fmtMinOre(a.minuti)})`;
+    else if (a.tipo === 'ritardo_breve' || a.tipo === 'ritardo') det += ` · entrata ${a.oraEntrata || '—'} · ${fmtMinOre(a.minuti)}`;
+    else if (a.tipo === 'uscita') det += ` · uscita ${a.oraUscita || '—'} (fine ${a.oraFineGiorno || '—'}) · ${fmtMinOre(a.minuti)}`;
+    else if (a.tipo === 'assemblea') det += ` · giornata da 4 ore`;
+    return `<div class="li">
+      <b class="ag-badge ${a.tipo}">${info.sig}</b>
+      <div class="d">
+        <span><b>${info.nome}</b>${a.motivazione ? `: ${esc(a.motivazione)}` : ' · <em class="mu">Motivazione mancante</em>'}</span>
+        <small>${det}</small>
+      </div>
+      ${ib('edAg', a.id, 'edit', 'Modifica')}
+      ${ib('delAg', a.id, 'trash', 'Elimina')}
+    </div>`;
+  }).join('')}</div>` : '<div class="empty gl"><h2>Nessuna annotazione in Agenda</h2><p>Usa i pulsanti qui sopra per registrare assenze, ritardi, uscite o assemblee.</p></div>';
+
+  return missBanner + `<section class="pan gl">
+    <h3>Riepilogo presenze e orari</h3>
+    <div class="sum" style="margin:12px 0">
+      <div><b style="color:#f87171">${sum.nAssenze}</b><span>Assenze (${fmtMinOre(sum.minAssenze)})</span></div>
+      <div><b style="color:#fb923c">${sum.nRitardiTotali}</b><span>Ritardi: ${sum.nRB} RB · ${sum.nR} R</span></div>
+      <div><b style="color:#fde047">${sum.nUscite}</b><span>Uscite (${fmtMinOre(sum.minUscite)})</span></div>
+      <div><b style="color:#c084fc">${sum.nAssemblee}</b><span>Assemblee (4h)</span></div>
+    </div>
+    <p class="step-note" style="margin:4px 0 0">
+      Tempo perso dai ritardi: <b>${fmtMinOre(sum.minRitardiTotali)}</b> (${fmtOreDec(sum.minRitardiTotali)} ore) ·
+      <b>Totale complessivo ore perse (assenze + ritardi + uscite): ${fmtMinOre(sum.minTotali)}</b> (${fmtOreDec(sum.minTotali)} ore)
+    </p>
+  </section>` + quickBtns + rows;
+}
+
+function formAssenza(id = null, tipoPre = 'assenza', dataPre = null) {
+  const existing = id ? (rawState.assenze || []).find(x => x.id === id && !x.deletedAt) : null;
+  const d0 = existing ? existing.data : (dataPre || oggi());
+  const hasAsm = (S.assenze || []).some(x => x.tipo === 'assemblea' && x.data === d0);
+  const dv = existing || {
+    tipo: tipoPre || 'assenza',
+    data: d0,
+    oraEntrata: tipoPre === 'ritardo_breve' ? '08:10' : '09:00',
+    oraUscita: '12:00',
+    oraFineGiorno: '14:00',
+    oreGiorno: hasAsm ? 4 : 6,
+    motivazione: ''
+  };
+
+  scheda(existing ? 'Modifica voce Agenda' : 'Nuova voce Agenda',
+    `<label>Tipo<select name="tipo" id="agTipo">${opt([
+      ['assenza', 'Assenza (A — rosso)'],
+      ['ritardo_breve', 'Ritardo breve (RB — giallo, 08:00–08:20)'],
+      ['ritardo', 'Ritardo normale (R — arancione)'],
+      ['uscita', 'Uscita anticipata (U — giallo)'],
+      ['assemblea', 'Assemblea (giornata da 4 ore)']
+    ], dv.tipo)}</select></label>
+    <label>Data<input type="date" name="data" value="${dv.data}"></label>
+    <div id="agDyn"></div>
+    <p id="agPrev" class="prev ok" aria-live="polite"></p>
+    <label>Motivazione<input name="mot" maxlength="120" placeholder="es. Visita medica, traffico, febbre..." value="${esc(dv.motivazione || '')}"></label>`,
+    async f => {
+      const tipo = f.tipo.value;
+      const data = f.data.value;
+      if (!dataValida(data)) return 'Inserisci una data valida.';
+      let minuti = 0, oreGiorno = 6, oraEntrata = null, oraUscita = null, oraFineGiorno = null;
+
+      if (tipo === 'assenza') {
+        oreGiorno = parseFloat(String(f.oreGiorno.value).replace(',', '.'));
+        if (!(oreGiorno >= 0.5 && oreGiorno <= 12)) return 'Inserisci le ore della giornata (es. 4 o 6).';
+        minuti = Math.round(oreGiorno * 60);
+      } else if (tipo === 'ritardo_breve') {
+        oraEntrata = f.oraEntrata.value;
+        const m = parseOrarioMin(oraEntrata);
+        if (m === null || m < 480 || m > 500) return 'Il ritardo breve deve essere compreso tra 08:00 e 08:20.';
+        minuti = m - 480;
+      } else if (tipo === 'ritardo') {
+        oraEntrata = f.oraEntrata.value;
+        const m = parseOrarioMin(oraEntrata);
+        if (m === null || m <= 480) return 'Inserisci un orario di entrata successivo alle 08:00.';
+        minuti = m - 480;
+      } else if (tipo === 'uscita') {
+        oraUscita = f.oraUscita.value;
+        oraFineGiorno = f.oraFineGiorno.value;
+        const mu = parseOrarioMin(oraUscita), mf = parseOrarioMin(oraFineGiorno);
+        if (mu === null || mf === null || mf <= mu) return 'L\'orario di fine giornata deve essere successivo all\'orario di uscita.';
+        minuti = mf - mu;
+      } else if (tipo === 'assemblea') {
+        oreGiorno = 4;
+        minuti = 0;
+      }
+
+      const motivazione = f.mot.value.trim();
+      if (tipo !== 'assemblea' && !motivazione) {
+        const procedi = await conferma('Motivazione mancante', 'Non hai ancora scritto la motivazione. Vuoi salvare comunque e aggiungerla più tardi?', { okLabel: 'Salva senza motivazione', cancelLabel: 'Scrivi ora' });
+        if (!procedi) { f.mot.focus(); return false; }
+      }
+
+      const o = { tipo, data, ore: arr2(minuti / 60), minuti, oraEntrata, oraUscita, oraFineGiorno, oreGiorno, motivazione };
+      if (!Array.isArray(rawState.assenze)) rawState.assenze = [];
+      if (existing) {
+        Object.assign(existing, touchEntity({ ...existing, ...o }, meta.deviceId));
+        await agg({ queueItems: [{ col: 'assenze', id: existing.id, data: existing }] });
+      } else {
+        const na = touchEntity({ id: nid(), ...o, deletedAt: null }, meta.deviceId);
+        rawState.assenze.push(na);
+        await agg({ queueItems: [{ col: 'assenze', id: na.id, data: na }] });
+      }
+      avviso(`${AG_LABEL[tipo].nome} salvata${minuti ? ` (${fmtMinOre(minuti)})` : ''}.`, { ok: true });
+    },
+    (f, fm) => {
+      const dyn = fm.querySelector('#agDyn'), pv = fm.querySelector('#agPrev');
+      const updPrev = () => {
+        const t = f.tipo.value;
+        if (t === 'assenza') {
+          const oh = parseFloat(String((f.oreGiorno && f.oreGiorno.value) || 6).replace(',', '.'));
+          pv.textContent = isFinite(oh) && oh > 0 ? `Ore assenza calcolate: ${fmtMinOre(oh * 60)}` : '';
+        } else if (t === 'ritardo_breve' || t === 'ritardo') {
+          const m = parseOrarioMin((f.oraEntrata && f.oraEntrata.value) || '');
+          pv.textContent = m !== null && m >= 480 ? `Ritardo calcolato dalle 08:00: ${fmtMinOre(m - 480)}` : '';
+        } else if (t === 'uscita') {
+          const mu = parseOrarioMin((f.oraUscita && f.oraUscita.value) || '');
+          const mf = parseOrarioMin((f.oraFineGiorno && f.oraFineGiorno.value) || '');
+          pv.textContent = mu !== null && mf !== null && mf > mu ? `Ore perse calcolate: ${fmtMinOre(mf - mu)}` : '';
+        } else {
+          pv.textContent = 'Giornata impostata a 4 ore (le assenze di questo giorno useranno 4 ore).';
+        }
+      };
+      const renderDyn = () => {
+        const t = f.tipo.value;
+        const asmToday = (S.assenze || []).some(x => x.tipo === 'assemblea' && x.data === f.data.value);
+        if (t === 'assenza') {
+          dyn.innerHTML = `<label>Ore della giornata (es. 6 normale, 4 assemblea)<input name="oreGiorno" type="number" step="0.5" min="0.5" max="12" value="${existing ? existing.oreGiorno : (asmToday ? 4 : 6)}"></label>`;
+          f.oreGiorno.oninput = updPrev;
+        } else if (t === 'ritardo_breve') {
+          dyn.innerHTML = `<label>Ora di entrata (tra 08:00 e 08:20)<input name="oraEntrata" type="time" min="08:00" max="08:20" value="${dv.oraEntrata || '08:10'}"></label>`;
+          f.oraEntrata.oninput = updPrev;
+        } else if (t === 'ritardo') {
+          dyn.innerHTML = `<label>Ora di entrata (es. 09:20)<input name="oraEntrata" type="time" value="${dv.oraEntrata || '09:20'}"></label>`;
+          f.oraEntrata.oninput = updPrev;
+        } else if (t === 'uscita') {
+          dyn.innerHTML = `<div class="grid2"><label>Ora di uscita<input name="oraUscita" type="time" value="${dv.oraUscita || '12:00'}"></label><label>Ora fine lezioni di oggi<input name="oraFineGiorno" type="time" value="${dv.oraFineGiorno || '14:00'}"></label></div>`;
+          f.oraUscita.oninput = updPrev; f.oraFineGiorno.oninput = updPrev;
+        } else {
+          dyn.innerHTML = '';
+        }
+        updPrev();
+      };
+      f.tipo.onchange = renderDyn;
+      f.data.onchange = () => { if (f.tipo.value === 'assenza' && !existing) renderDyn(); };
+      renderDyn();
+    }
+  );
+}
+
+async function delAssenza(id) {
+  const a = (rawState.assenze || []).find(x => x.id === id && !x.deletedAt);
+  if (!a) return;
+  if (!await conferma('Eliminare voce Agenda?', `Rimuovere ${AG_LABEL[a.tipo].nome} del ${fmtData(a.data)}?`, { okLabel: 'Elimina', danger: true })) return;
+  Object.assign(a, markDeleted(a, meta.deviceId));
+  await agg({ queueItems: [{ col: 'assenze', id: a.id, data: a }] });
+  if (SH.classList.contains('on') && ricarica) ricarica();
+  avviso('Voce spostata nel cestino.', {
+    onUndo: async () => {
+      Object.assign(a, restoreDeleted(a, meta.deviceId));
+      await agg({ queueItems: [{ col: 'assenze', id: a.id, data: a }] });
+      if (SH.classList.contains('on') && ricarica) ricarica();
+    }
+  });
 }
 
 function meseSheet(chiave) {
@@ -1059,15 +1400,20 @@ ${serie.length > 1 ? `<p class="lb">Medie giornaliere</p>${spark(serie, 'var(--a
 }
 
 function giornoSheet(d, dalMese) {
-  const vv = S.voti.filter(v => v.data === d), ee = S.eventi.filter(e => e.data === d), OG = oggi();
+  const vv = S.voti.filter(v => v.data === d), ee = S.eventi.filter(e => e.data === d), ag = (S.assenze || []).filter(a => a.data === d), OG = oggi();
   const evr = e => {
     const s = statoEvento(e, S.voti, OG), m = e.materiaId && matById(e.materiaId);
     return `<div class="evr ${evCls(s)}">${evSvg(e)}<div class="d"><span><b>${esc(e.titolo)}</b></span><small>${e.tipo}${m ? ' · ' + esc(m.nome) : ''}</small></div>${s ? `<span class="tag">${s}</span>` : ''}${s === 'da valutare' ? `<button class="btn sm pri" data-a="ivo" data-id="${e.id}">Inserisci voto</button>` : ''}${ib('eev', e.id, 'edit', 'Modifica evento')}${ib('dev', e.id, 'trash', 'Elimina evento')}</div>`;
   };
+  const agr = a => {
+    const info = AG_LABEL[a.tipo] || { sig: '?', nome: a.tipo };
+    return `<div class="li"><b class="ag-badge ${a.tipo}">${info.sig}</b><div class="d"><span><b>${info.nome}</b>${a.motivazione ? `: ${esc(a.motivazione)}` : ' · <em class="mu">Nessuna motivazione</em>'}</span><small>${a.minuti ? fmtMinOre(a.minuti) : (a.tipo === 'assemblea' ? '4 ore' : '')}</small></div>${ib('edAg', a.id, 'edit', 'Modifica')}${ib('delAg', a.id, 'trash', 'Elimina')}</div>`;
+  };
   apri(`<h2>${fmtData(d)}</h2>${dalMese ? `<button class="btn sm" data-a="mese" data-id="${dalMese}">← ${MESI[+dalMese.slice(5) - 1]}</button>` : ''}
+<h3 class="sec">Agenda (assenze, ritardi, uscite)</h3>${ag.length ? ag.map(agr).join('') : '<p class="mu">Nessuna annotazione.</p>'}
 <h3 class="sec">Voti</h3>${vv.length ? vv.map(v => { const m = matById(v.materiaId); return `<p class="lb" style="margin:8px 0 0">${esc(m ? m.nome : 'Materia rimossa')}</p>${riga(v)}`; }).join('') : '<p class="mu">Nessun voto.</p>'}
 <h3 class="sec">Eventi</h3>${ee.length ? ee.map(evr).join('') : '<p class="mu">Nessun evento.</p>'}
-<div class="rw"><button class="btn" data-a="nevDay" data-id="${d}">Nuovo evento</button><button class="btn" data-a="cl">Chiudi</button></div>`);
+<div class="rw"><button class="btn" data-a="newAgDay" data-id="${d}">+ Agenda</button><button class="btn" data-a="nevDay" data-id="${d}">Nuovo evento</button><button class="btn" data-a="cl">Chiudi</button></div>`);
   ricarica = () => giornoSheet(d, dalMese);
 }
 
@@ -1235,7 +1581,9 @@ function cardMateria({ m, v, me }, SM) {
   const deltaHtml = delta !== null ? `<span class="m ${delta > 0.05 ? 'ok' : delta < -0.05 ? 'ba' : 'nv'}">Δ ${delta >= 0 ? '+' : '−'}${fmt(Math.abs(delta))}</span>` : '';
   const hitObj = m.obiettivo !== null && me.anno !== null && me.anno >= m.obiettivo;
   const objHtml = m.obiettivo !== null ? `<span class="obj-pill${hitObj ? ' hit' : ''}" title="Obiettivo materia">${hitObj ? '✓' : '🎯'} ${fv(m.obiettivo)}</span>` : '';
-  return `<article class="card gl" style="--a:${m.colore}"><header><button class="lk" data-a="det" data-id="${m.id}"><span class="sub-ico" aria-hidden="true">${subjectIcon(m.nome)}</span><span>${esc(m.nome)}</span></button>${objHtml}</header><div class="avgs">${mb('Anno', me.anno, 1, sm.anno)}<div class="two">${mb('Trimestre', me.tri, 0, sm.tri)}${mb('Pentamestre', me.pen, 0, sm.pen)}</div></div><div class="bar ${s}" role="progressbar" aria-label="Media Anno" aria-valuemin="0" aria-valuemax="10" aria-valuenow="${me.anno === null ? 0 : arr2(me.anno)}"><i style="--p:${me.anno === null ? 0 : Math.min(me.anno / 10, 1)}"></i></div><div class="meta"><span class="badge ${s}">${STATI[s]}</span>${trendPill(v)}${deltaHtml}<button class="btn sm" data-a="simQuick" data-id="${m.id}">Se prendo...</button></div>${spark(v, m.colore)}</article>`;
+  const gCount = v.filter(x => x.tipo === 'giustifica').length;
+  const gHtml = gCount ? `<span class="giust-pill" title="Giustifiche (non fanno media)">${gCount} G</span>` : '';
+  return `<article class="card gl" style="--a:${m.colore}"><header><button class="lk" data-a="det" data-id="${m.id}"><span class="sub-ico" aria-hidden="true">${subjectIcon(m.nome)}</span><span>${esc(m.nome)}</span></button>${objHtml}</header><div class="avgs">${mb('Anno', me.anno, 1, sm.anno)}<div class="two">${mb('Trimestre', me.tri, 0, sm.tri)}${mb('Pentamestre', me.pen, 0, sm.pen)}</div></div><div class="bar ${s}" role="progressbar" aria-label="Media Anno" aria-valuemin="0" aria-valuemax="10" aria-valuenow="${me.anno === null ? 0 : arr2(me.anno)}"><i style="--p:${me.anno === null ? 0 : Math.min(me.anno / 10, 1)}"></i></div><div class="meta"><span class="badge ${s}">${STATI[s]}</span>${trendPill(v)}${gHtml}${deltaHtml}<button class="btn sm" data-a="simQuick" data-id="${m.id}">Se prendo...</button></div>${spark(v, m.colore)}</article>`;
 }
 const raggiunto = x => x.m.obiettivo !== null && x.me.anno !== null && x.me.anno >= x.m.obiettivo;
 
@@ -1276,7 +1624,7 @@ const WR = {
     const rec = tutti.slice(0, 5);
     return titolo('voti-recenti', rec.length ? `<div class="rec gl">${rec.map(v => {
       const m = matById(v.materiaId);
-      return `<div class="li ${st(v.valore)}"><b class="vv">${fv(v.valore)}</b><div class="d"><span>${esc(m ? m.nome : 'Materia')}${v.descrizione ? ': ' + esc(v.descrizione) : ''}</span><small>${fmtData(v.data)}</small></div></div>`;
+      return `<div class="li ${v.tipo === 'giustifica' ? 'nv' : st(v.valore)}">${votoBadge(v)}<div class="d"><span>${esc(m ? m.nome : 'Materia')}${v.descrizione ? ': ' + esc(v.descrizione) : v.tipo === 'giustifica' ? ': Giustifica' : ''}</span><small>${fmtData(v.data)}</small></div></div>`;
     }).join('')}${tutti.length > 5 ? `<div class="rw" style="margin-top:8px;justify-content:center"><button class="btn sm" data-a="allRecent">Vedi tutti (${tutti.length})</button></div>` : ''}</div>` : '<p class="mu">Ancora nessun voto.</p>');
   },
   'grafico-andamento': () => {
@@ -1428,16 +1776,15 @@ async function impostazioni(tab = settingsTab) {
 
     if (loaded.config && !syncState.user) {
       body += `<div class="sync-card">
-        <h3>Accedi al tuo account (${esc(loaded.config.projectId)})</h3>
-        <p class="step-note">Usa lo stesso account su Windows e Android per sincronizzare automaticamente tutti i voti.</p>
+        <h3>Account dedicato Registro Voti (${esc(loaded.config.projectId)})</h3>
+        <p class="step-note"><b>La tua password Google è al sicuro:</b> qui puoi creare un account indipendente per questa app usando un <b>nome utente qualsiasi</b> (es. <code>mario</code>) oppure la tua email con una <b>password diversa e inventata apposta per il registro</b>.</p>
         <form id="authForm" novalidate>
-          <label>Email<input type="email" name="email" placeholder="tuo@email.it" autocomplete="email"></label>
-          <label>Password<input type="password" name="password" placeholder="Almeno 6 caratteri" autocomplete="current-password"></label>
+          <label>Nome utente o Email<input type="text" name="email" placeholder="es. mario oppure tuo@email.it" autocomplete="username"></label>
+          <label>Password dedicata (min. 6 caratteri)<input type="password" name="password" placeholder="Password nuova solo per Registro Voti" autocomplete="current-password"></label>
           <p class="err" id="authErr" role="alert"></p>
           <div class="rw" style="justify-content:flex-start">
             <button type="submit" class="btn pri" data-authmode="login">Accedi</button>
-            <button type="button" class="btn" id="btnSignUp">Registrati</button>
-            <button type="button" class="btn" id="btnGoogle">Google</button>
+            <button type="button" class="btn" id="btnSignUp">Crea nuovo account</button>
           </div>
           <p style="margin:8px 0 0"><button type="button" class="btn sm" id="btnResetPwd">Password dimenticata?</button></p>
         </form>
@@ -1547,12 +1894,18 @@ function wireCloudPanel() {
   const authForm = $('#authForm');
   if (authForm) {
     const errEl = $('#authErr');
+    const normalizeAuthId = raw => {
+      const s = String(raw || '').trim().toLowerCase();
+      if (!s) return '';
+      if (s.includes('@')) return s;
+      return s.replace(/[^a-z0-9._-]/g, '') + '@registro-voti.local';
+    };
     authForm.onsubmit = async e => {
       e.preventDefault();
       errEl.textContent = '';
-      const email = authForm.elements.email.value;
+      const email = normalizeAuthId(authForm.elements.email.value);
       const pwd = authForm.elements.password.value;
-      if (!email || !pwd) { errEl.textContent = 'Inserisci email e password.'; return; }
+      if (!email || !pwd) { errEl.textContent = 'Inserisci nome utente (o email) e password.'; return; }
       const res = await sync.signInEmail(email, pwd);
       if (!res.ok) errEl.textContent = res.error;
       else { avviso('Accesso effettuato! Sincronizzazione avviata.', { ok: true }); impostazioni('cloud'); }
@@ -1560,25 +1913,18 @@ function wireCloudPanel() {
     const btnUp = $('#btnSignUp');
     if (btnUp) btnUp.onclick = async () => {
       errEl.textContent = '';
-      const email = authForm.elements.email.value;
+      const email = normalizeAuthId(authForm.elements.email.value);
       const pwd = authForm.elements.password.value;
-      if (!email || !pwd) { errEl.textContent = 'Inserisci email e password (min. 6 caratteri).'; return; }
+      if (!email || !pwd) { errEl.textContent = 'Inserisci nome utente (o email) e password (min. 6 caratteri).'; return; }
       const res = await sync.signUpEmail(email, pwd);
       if (!res.ok) errEl.textContent = res.error;
-      else { avviso('Account creato! Dati sincronizzati.', { ok: true }); await sync.queueFullUpload(); impostazioni('cloud'); }
-    };
-    const btnG = $('#btnGoogle');
-    if (btnG) btnG.onclick = async () => {
-      errEl.textContent = '';
-      const res = await sync.signInGoogle();
-      if (!res.ok) errEl.textContent = res.error;
-      else { avviso('Accesso con Google effettuato!', { ok: true }); impostazioni('cloud'); }
+      else { avviso('Account dedicato creato! Dati sincronizzati.', { ok: true }); await sync.queueFullUpload(); impostazioni('cloud'); }
     };
     const btnR = $('#btnResetPwd');
     if (btnR) btnR.onclick = async () => {
-      const email = authForm.elements.email.value;
-      if (!email) { errEl.textContent = 'Scrivi prima la tua email nel campo sopra.'; return; }
-      const res = await sync.resetPassword(email);
+      const raw = authForm.elements.email.value.trim();
+      if (!raw || !raw.includes('@')) { errEl.textContent = 'Per il reset serve un indirizzo email reale.'; return; }
+      const res = await sync.resetPassword(raw);
       if (!res.ok) errEl.textContent = res.error;
       else avviso('Email di ripristino password inviata.', { ok: true });
     };
@@ -1782,6 +2128,11 @@ const AZ = {
   nm: formMateria,
   nv: () => formVoto(),
   addvMat: id => formVoto(null, { materiaId: id }),
+  addGiust: id => formVoto(null, { materiaId: id, giustifica: true }),
+  votiOpenMat: id => { U.vo.selMat = id; render(); window.scrollTo(0, 0); },
+  votiBack: () => { U.vo.selMat = null; render(); },
+  anaPt: id => { U.an.selPt = +id; anaChart(); },
+  anaPtClose: () => { U.an.selPt = null; anaChart(); },
   det: dettaglio,
   edv: id => {
     const v = rawState.voti.find(x => x.id === id);
@@ -1802,7 +2153,7 @@ const AZ = {
 <p class="step-note">Tutti i voti in ordine dal più recente al più vecchio.</p>
 <div class="rec gl" style="margin-top:8px">${tutti.map(v => {
       const m = matById(v.materiaId);
-      return `<div class="li ${st(v.valore)}"><b class="vv">${fv(v.valore)}</b><div class="d"><span><b>${esc(m ? m.nome : 'Materia')}</b>${v.descrizione ? ': ' + esc(v.descrizione) : ''}</span><small>${fmtData(v.data)} · peso ${fv(v.peso)} · ${v.tipo}</small></div>${ib('edv', v.id, 'edit', 'Modifica voto')}</div>`;
+      return `<div class="li ${v.tipo === 'giustifica' ? 'nv' : st(v.valore)}">${votoBadge(v)}<div class="d"><span><b>${esc(m ? m.nome : 'Materia')}</b>${v.descrizione ? ': ' + esc(v.descrizione) : v.tipo === 'giustifica' ? ': Giustifica' : ''}</span><small>${fmtData(v.data)}${v.tipo !== 'giustifica' && v.peso !== 1 ? ` · peso ${fv(v.peso)}` : ''} · ${v.tipo}</small></div>${ib('edv', v.id, 'edit', 'Modifica voto')}</div>`;
     }).join('')}</div>
 <div class="rw"><button class="btn" data-a="cl">Chiudi</button></div>`, null, { focus: false });
   },
@@ -1840,6 +2191,11 @@ const AZ = {
     await salva({ queueSettings: true });
   },
   cy: id => { U.cal += +id; render(); },
+  calPer: id => { U.calPer = id; render(); },
+  newAg: id => formAssenza(null, id),
+  newAgDay: id => formAssenza(null, 'assenza', id),
+  edAg: id => formAssenza(id),
+  delAg: delAssenza,
   mese: meseSheet,
   giorno: id => giornoSheet(id, id.slice(0, 7)),
   nev: id => formEvento(null, id),
@@ -1961,7 +2317,8 @@ const AZ = {
     localBackupCandidate = null;
     try { localStorage.setItem('registroVoti.localBackupApplied', '1'); } catch (_) {}
     render();
-  }
+  },
+  dismissDirty: () => { dirtySinceBackup = false; render(); }
 };
 
 document.addEventListener('input', e => {
@@ -2082,9 +2439,11 @@ window.addEventListener('appinstalled', () => {
   render();
 });
 window.addEventListener('beforeunload', e => {
-  if (memOnly) {
+  if (memOnly || (dirtySinceBackup && (S.materie.length || S.voti.length || (S.assenze || []).length))) {
     e.preventDefault();
-    e.returnValue = 'I dati sono solo in memoria e potrebbero andare persi.';
+    e.returnValue = memOnly
+      ? 'I dati sono solo in memoria e potrebbero andare persi.'
+      : 'Hai nuove modifiche non ancora salvate nel file JSON di backup.';
   }
 });
 

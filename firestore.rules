@@ -66,7 +66,7 @@ service cloud.firestore {
         && request.resource.data.peso is number
         && request.resource.data.peso >= 0.5
         && request.resource.data.peso <= 5
-        && request.resource.data.tipo in ['scritto', 'orale', 'pratica', 'altro']
+        && request.resource.data.tipo in ['scritto', 'orale', 'pratica', 'altro', 'giustifica']
         && request.resource.data.descrizione is string
         && request.resource.data.descrizione.size() <= 80
         && request.resource.data.data is string
@@ -90,6 +90,17 @@ service cloud.firestore {
         && request.resource.data.data.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && (request.resource.data.materiaId == null || request.resource.data.materiaId is string)
         && (request.resource.data.votoId == null || request.resource.data.votoId is string)
+        && validMeta(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+    // Agenda: assenze, ritardi, uscite, assemblee
+    match /users/{userId}/assenze/{assenzaId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.id == assenzaId
+        && request.resource.data.tipo in ['assenza', 'ritardo_breve', 'ritardo', 'uscita', 'assemblea']
+        && request.resource.data.data is string
+        && request.resource.data.data.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && validMeta(request.resource.data);
       allow delete: if isOwner(userId);
     }

@@ -2,12 +2,13 @@
 /* ============ MOTORE DI MERGE E RISOLUZIONE CONFLITTI MULTI-DISPOSITIVO ============ */
 import { norm } from './calc.js';
 
-export const COLLECTIONS = ['materie', 'voti', 'eventi'];
+export const COLLECTIONS = ['materie', 'voti', 'eventi', 'assenze'];
 
 const FIELDS = {
   materie: ['id', 'nome', 'colore', 'obiettivo'],
   voti: ['id', 'materiaId', 'valore', 'peso', 'tipo', 'descrizione', 'data', 'periodo', 'periodoManuale'],
-  eventi: ['id', 'tipo', 'titolo', 'data', 'materiaId', 'votoId']
+  eventi: ['id', 'tipo', 'titolo', 'data', 'materiaId', 'votoId'],
+  assenze: ['id', 'tipo', 'data', 'ore', 'minuti', 'oraEntrata', 'oraUscita', 'oraFineGiorno', 'oreGiorno', 'motivazione']
 };
 
 export function createDeviceId() {
