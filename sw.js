@@ -1,5 +1,5 @@
 'use strict';
-const CACHE_NAME = 'registro-voti-shell-v16';
+const CACHE_NAME = 'registro-voti-shell-v17';
 const APP_SHELL = [
   './',
   './index.html',
@@ -18,7 +18,9 @@ const APP_SHELL = [
   './icons/apple-touch-icon.png',
   './icons/icon.svg',
   './icons/gengar-bg.jpg',
-  './icons/gengar-icon.jpg'
+  './icons/gengar-icon.jpg',
+  './icons/gengar-192.png',
+  './icons/gengar-512.png'
 ];
 
 self.addEventListener('install', (event) => {
