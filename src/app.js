@@ -1730,7 +1730,15 @@ async function impostazioni(tab = settingsTab) {
       </div>
     </div>` : ''}
     <label>Layout della Home<select data-i="layout">${opt(LAYOUTS.map(x => [x, cap(x)]), i.layout)}</select></label>
-    ${!isStandalone() ? `<div class="sync-card"><h3>Installa come applicazione</h3><p class="step-note">${deferredInstallPrompt ? 'Il tuo browser è pronto per installare Registro Voti sul desktop o sul telefono.' : 'Su Chrome/Edge (Windows): icona di installazione nella barra indirizzi. Su Chrome (Android): menu ⋮ → Aggiungi a schermata Home / Installa app.'}</p>${deferredInstallPrompt ? '<button class="btn pri" data-a="installApp">Installa ora</button>' : ''}</div>` : '<p class="pill-info ok">App installata in modalità autonoma</p>'}`;
+    <div class="sync-card">
+      <h3>Scarica / Installa app</h3>
+      <button type="button" class="btn pri" style="width:100%;margin-bottom:10px" data-a="installApp">${ico('download', 18)} Installa Registro Voti</button>
+      <p class="step-note" style="margin:0"><b>Guida — Installa come applicazione:</b><br>
+        ${deferredInstallPrompt
+          ? 'Il browser è pronto: premi il pulsante qui sopra per installarla subito con la sua icona!'
+          : '• <b>Windows (Chrome / Edge):</b> clicca l\'icona di installazione nella barra degli indirizzi oppure menu <b>⋮ → Trasmetti, salva e condividi → Installa pagina come app</b> (su Edge: <b>⋯ → App → Installa questo sito come app</b>).<br>• <b>Android (Chrome):</b> menu <b>⋮ → Installa app / Aggiungi a schermata Home</b>.'}
+      </p>
+    </div>`;
   } else if (tab === 'regole') {
     const [mm, gg] = i.inizioPentamestre.split('-').map(Number);
     const mesi = MESI.map((n, k) => [k + 1, n]);
@@ -2292,12 +2300,25 @@ const AZ = {
   openConflicts: openConflictsSheet,
   resConf: resolveConflict,
   installApp: async () => {
-    if (!deferredInstallPrompt) return;
-    deferredInstallPrompt.prompt();
-    const { outcome } = await deferredInstallPrompt.userChoice;
-    deferredInstallPrompt = null;
-    if (outcome === 'accepted') avviso('App installata! Troverai l\'icona sul desktop o nella schermata Home.', { ok: true });
-    render();
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      if (outcome === 'accepted') avviso('App installata! Troverai l\'icona sul desktop o nella schermata Home.', { ok: true });
+      render();
+      return;
+    }
+    apri(`<h2>Installa Registro Voti</h2>
+<p class="step-note" style="font-size:14px;color:var(--tx)">Il browser non ha mostrato il popup automatico (di solito succede se è già stata installata, chiusa in precedenza o aperta in un riquadro integrato).</p>
+<div class="sync-card">
+  <h3>Windows (Chrome / Edge)</h3>
+  <p class="step-note">1. Apri questa pagina in una normale finestra di <b>Chrome</b> o <b>Edge</b>.<br>2. Clicca l'icona di installazione nella barra degli indirizzi in alto a destra (oppure menu <b>⋮ → App → Installa Registro Voti</b>).</p>
+</div>
+<div class="sync-card">
+  <h3>Android (Chrome)</h3>
+  <p class="step-note">1. Apri il link <code>https://legolas-3.github.io/registro-voti/</code> su <b>Chrome</b>.<br>2. Tocca menu <b>⋮ → Installa app</b> (o <b>Aggiungi a schermata Home</b>).</p>
+</div>
+<div class="rw"><button class="btn pri" data-a="cl">Ho capito</button></div>`, null, { focus: false });
   },
   dismissInstall: () => { installDismissed = true; render(); },
   dlQuarantine: () => { if (quarantinedData) downloadJson(quarantinedData, `registro-voti-quarantena-${oggi()}.json`); },

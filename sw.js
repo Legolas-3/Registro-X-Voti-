@@ -1,5 +1,5 @@
 'use strict';
-const CACHE_NAME = 'registro-voti-shell-v17';
+const CACHE_NAME = 'registro-voti-shell-v18';
 const APP_SHELL = [
   './',
   './index.html',
